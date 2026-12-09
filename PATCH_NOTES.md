@@ -1,7 +1,15 @@
 # Patch Notes
 
 What changed for players, newest first. Each entry bumps the minor version by one (2.0 is
-the oldest entry below); the next new entry is 2.95.
+the oldest entry below); the next new entry is 2.96.
+
+---
+
+## 2.95 - 2026-12-08 - Ops ranks need a sign-up
+
+**Changed**
+- Time at an op only counts toward Ops ranks if you're on the event's card: Going (with or without a role) or Maybe, then show up. Sitting in the op's channel without answering the event still earns normal voice XP, but no op time. The event's organizer always counts. Time you've already earned stays.
+- The recap after each event lists people who weren't on the card last, marked "not on the card, so no op time".
 
 ---
 

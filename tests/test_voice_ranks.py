@@ -439,12 +439,17 @@ def test_the_leaderboard_says_it_ranks_xp_not_time():  # COMM-9
 
 # -- ops from event cards ------------------------------------------------------------
 
-async def _card(db, starts_at, *, state="open", attendance=()):
+async def _card(db, starts_at, *, state="open", attendance=(), signups=None, creator_id=None):
+    """A card; `signups` (user_id -> 'going' or 'maybe') defaults to everyone in `attendance` going."""
     card = await db.create_event_card(guild_id=GUILD_ID, event_id=int(starts_at.timestamp()),
                                       starts_at=int(starts_at.timestamp()), channel_id=1, repeats=None,
-                                      name="Mining Mondays", voice_channel_id=55)
+                                      name="Mining Mondays", voice_channel_id=55, creator_id=creator_id)
     if state != "open":
         await db.set_event_card_state(card, state, only_from=("open", "started"))
+    if signups is None:
+        signups = {user_id: "going" for user_id, _ in attendance}
+    for queued, (user_id, status) in enumerate(sorted(signups.items())):
+        await db.save_event_signup(card, user_id, status=status, role=None, queued=float(queued))
     for user_id, minutes in attendance:
         for _ in range(minutes):
             await db.credit_event_minute(card, [user_id])
@@ -532,7 +537,7 @@ def test_an_events_recap_lists_everyone_there_most_xp_first():
         "<@1> · +30 XP · 30m at the op",
         "<@4> · +0 XP · 12m at the op",
         "-# Voice XP: 1 a minute in voice with others, 2 in Ops, up to 5h a day. "
-        "Time at the op counts toward Ops ranks. `/rank` shows yours.",
+        "Time at the op counts toward Ops ranks if you're on the card (Going or Maybe). `/rank` shows yours.",
     ]
     assert "1 person there" in event_recap_text("Solo", {1: 5}, {})
     crowd = event_recap_text("Big Op", {uid: 600 for uid in range(1, 101)}, {uid: 1000 for uid in range(1, 101)})
@@ -556,7 +561,7 @@ def test_an_event_gets_one_recap_reply_on_its_card_with_the_xp_earned_there(tmp_
         events = NS(id=1, send=send)
         announce = cog.bot.get_channel
         cog.bot.get_channel = lambda cid: events if cid == 1 else announce(cid)
-        card = await _card(db, T0, state="started")
+        card = await _card(db, T0, state="started", signups={uid: "going" for uid in (1, 2, 3, 4, 7)})
         _sql(tmp_path, "UPDATE event_cards SET message_id = 500 WHERE card_id = ?", (card,))
         for minute in range(2):
             await cog.count_minute(T0 + timedelta(minutes=minute))
@@ -583,6 +588,38 @@ def test_an_event_gets_one_recap_reply_on_its_card_with_the_xp_earned_there(tmp_
     mentions = kwargs["allowed_mentions"]
     assert (mentions.users, mentions.roles, mentions.everyone) == (False, False, False), "names, no pings"
     assert 901 in kept, "cleared from #events with the card"
+
+
+def test_only_those_on_the_card_or_its_creator_get_op_time_and_the_recap_says_who_didnt(tmp_path):
+    async def run():
+        guild = FakeGuild()
+        cog, db, _posts = await _make(tmp_path, guild)
+        replies = []
+
+        async def send(content=None, **kwargs):
+            replies.append(content)
+            return NS(id=900)
+
+        announce = cog.bot.get_channel
+        cog.bot.get_channel = lambda cid: NS(id=1, send=send) if cid == 1 else announce(cid)
+        card = await _card(db, T0, state="ended", creator_id=4,
+                           attendance=[(1, 40), (2, 40), (3, 90), (4, 40), (5, 10)],
+                           signups={1: "going", 2: "maybe", 6: "going"})   # 6 signed up, never came
+        _sql(tmp_path, "UPDATE event_cards SET message_id = 500 WHERE card_id = ?", (card,))
+        await db.add_event_xp(card, [(1, 40), (2, 40), (3, 90), (4, 40), (5, 10)])
+        await cog.credit_event_ops(guild, T0 + timedelta(hours=1))
+        await db.init()  # a restart's fill-in of op time leaves them out too
+        return {r["user_id"]: (r["ops"], r["op_minutes"]) for r in await db.get_voice_members(GUILD_ID)}, replies
+
+    members, replies = asyncio.run(run())
+    assert members == {1: (1, 40), 2: (1, 40), 4: (1, 40)}, "Going, Maybe and the creator; 3 and 5 only sat in"
+    assert replies[0].splitlines()[1:6] == [
+        "<@1> · +40 XP · 40m at the op",
+        "<@2> · +40 XP · 40m at the op",
+        "<@4> · +40 XP · 40m at the op",
+        "<@3> · +90 XP · not on the card, so no op time",
+        "<@5> · +10 XP · not on the card, so no op time",
+    ]
 
 
 def test_no_recap_for_a_card_already_cleared_or_with_nobody_there(tmp_path):

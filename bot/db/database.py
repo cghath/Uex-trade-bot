@@ -855,7 +855,8 @@ CREATE TABLE IF NOT EXISTS voice_ops (
     started_at TEXT NOT NULL,
     ended_at TEXT NOT NULL,
     minutes INTEGER NOT NULL,
-    card_id INTEGER          -- an op counted from an event card's attendance; NULL: 3+ in Ops
+    card_id INTEGER,         -- an op counted from an event card's attendance; NULL: 3+ in Ops
+    sign_ups_only INTEGER NOT NULL DEFAULT 0  -- only those on the card were credited (entry 169)
 );
 
 CREATE TABLE IF NOT EXISTS voice_op_attendance (
@@ -1746,9 +1747,12 @@ class Database:
             "ALTER TABLE voice_op_attendance ADD COLUMN counted INTEGER NOT NULL DEFAULT 1",
             # Each event's XP recap (entry 168), posted once.
             "ALTER TABLE event_cards ADD COLUMN xp_recapped INTEGER NOT NULL DEFAULT 0",
+            # Event ops credit only those on the card from entry 169 on: the fill-in is for the
+            # ops before, which credited everyone there.
+            "ALTER TABLE voice_ops ADD COLUMN sign_ups_only INTEGER NOT NULL DEFAULT 0",
             """INSERT OR IGNORE INTO voice_op_attendance (op_id, user_id, minutes, counted)
                SELECT o.id, e.user_id, e.minutes, 0 FROM voice_ops o JOIN event_attendance e ON e.card_id = o.card_id
-               WHERE e.minutes > 0""",
+               WHERE e.minutes > 0 AND o.sign_ups_only = 0""",
             """INSERT OR IGNORE INTO voice_members (guild_id, user_id)
                SELECT DISTINCT o.guild_id, a.user_id FROM voice_op_attendance a JOIN voice_ops o ON o.id = a.op_id""",
             """UPDATE voice_members SET op_minutes = COALESCE((
@@ -5400,8 +5404,8 @@ class Database:
                    WHERE o.guild_id = ? AND o.started_at < ? AND o.ended_at > ? GROUP BY a.user_id""",
                 (guild_id, ended_at, started_at))).fetchall()}
             cursor = await db.execute(
-                "INSERT INTO voice_ops (guild_id, started_at, ended_at, minutes, card_id) VALUES (?, ?, ?, ?, ?)",
-                (guild_id, started_at, ended_at, minutes, card_id))
+                "INSERT INTO voice_ops (guild_id, started_at, ended_at, minutes, card_id, sign_ups_only) "
+                "VALUES (?, ?, ?, ?, ?, ?)", (guild_id, started_at, ended_at, minutes, card_id, int(card_id is not None)))
             for user_id, there in sorted(present.items()):
                 had_minutes, had_op = already.get(user_id, (0, 0))
                 gained = max(0, there - had_minutes)

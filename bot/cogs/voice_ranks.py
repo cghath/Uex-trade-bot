@@ -136,7 +136,7 @@ class VoiceRanks(commands.Cog):
             if earned:
                 await self.bot.db.add_event_xp(card_id, earned)
 
-    async def _recap(self, card: dict, present: dict[int, int]) -> None:
+    async def _recap(self, card: dict, present: dict[int, int], signed_up: set[int]) -> None:
         """Once an event is over, a reply on its card: what everyone there earned. Names, no
         pings; it's cleared with the card (#events' tidy)."""
         if not present or not card["message_id"]:
@@ -144,7 +144,7 @@ class VoiceRanks(commands.Cog):
         channel = self.bot.get_channel(card["channel_id"])
         if channel is None or not await self.bot.db.claim_event_recap(card["card_id"]):
             return
-        text = event_recap_text(card["name"], present, await self.bot.db.event_xp(card["card_id"]))
+        text = event_recap_text(card["name"], present, await self.bot.db.event_xp(card["card_id"]), signed_up)
         try:
             sent = await channel.send(text, reference=discord.MessageReference(
                 message_id=card["message_id"], channel_id=card["channel_id"], fail_if_not_exists=False),
@@ -158,23 +158,29 @@ class VoiceRanks(commands.Cog):
         """An event card's op that's over counts as an op for everyone there ATTENDED_MINUTES or
         more (its voice channel or Ops, as /server-stats counts it), wherever it was held - not
         only 3+ in the Ops channels. Credited once, when it stops running: ended, or past its
-        hours. Someone already counted for an overlapping op in Ops isn't counted twice."""
+        hours. Someone already counted for an overlapping op in Ops isn't counted twice. Only
+        those on the card (Going or Maybe) and its creator get op time and the op: being in the
+        channel without answering the event earns voice XP, not Ops ranks."""
         stamp = int(now.timestamp())
         for card in await self.bot.db.event_cards_to_credit(guild.id, stamp):
             if event_running(card["state"], card["starts_at"], stamp):
                 continue
-            present = await self.bot.db.event_attendees(card["card_id"], 1)
+            there = await self.bot.db.event_attendees(card["card_id"], 1)
+            signed_up = {s["user_id"] for s in await self.bot.db.get_event_signups(card["card_id"])}
+            if card["creator_id"]:
+                signed_up.add(card["creator_id"])
+            present = {uid: m for uid, m in there.items() if uid in signed_up}
             attendees = {uid: m for uid, m in present.items() if m >= ATTENDED_MINUTES}
             start = datetime.fromtimestamp(card["starts_at"], timezone.utc)
             end = min(now, start + timedelta(hours=EVENT_STARTED_HOURS))  # credited late after a restart
             counted = await self.bot.db.record_op(
-                guild.id, start.strftime(_TIME), end.strftime(_TIME), max(present.values(), default=0),
+                guild.id, start.strftime(_TIME), end.strftime(_TIME), max(there.values(), default=0),
                 attendees, card_id=card["card_id"], present=present)
-            if present:
-                logger.info("Event op %s (%s) over: %d there, %d attended, %d credited", card["card_id"],
-                            card["name"], len(present), len(attendees), len(counted))
+            if there:
+                logger.info("Event op %s (%s) over: %d there, %d on the card, %d attended, %d credited",
+                            card["card_id"], card["name"], len(there), len(present), len(attendees), len(counted))
             try:
-                await self._recap(card, present)
+                await self._recap(card, there, signed_up)
             except Exception:  # never stops the rank-ups
                 logger.exception("Event card %s's recap failed", card["card_id"])
             await self._op_rank_ups(guild, counted)
@@ -364,7 +370,7 @@ def ladder_text(row: dict | None) -> str:
     op_minutes = row["op_minutes"] if row else 0
     lines = ["**🎖️ Voice ranks** · XP: 1 a minute in voice with others, 2 in Ops"]
     lines += _ladder_lines(RANKS, xp, lambda v: f"{v:,} XP", lambda v: f"{v:,} XP")
-    lines += ["", "**🎯 Ops ranks** · every minute at an op, in its voice channel or Ops"]
+    lines += ["", "**🎯 Ops ranks** · every minute at an op you're on the card for (Going or Maybe)"]
     lines += _ladder_lines(OP_RANKS, op_minutes, _whole_hours, hours)
     lines.append("-# `/rank` shows your progress, `/rank-leaderboard` the standings.")
     return "\n".join(lines)

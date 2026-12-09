@@ -5780,6 +5780,22 @@ they're in sync).
        the card 6 hours after the op.
      - Ops from before this have no `event_xp`; an op running when it was deployed shows only the
        XP from then on.
+169. **Ops ranks need a sign-up** (2026-12-08; the owner: OP xp "only given for people signed up
+     for the event either joining, or a role", then "a maybe that shows up can count").
+     - **Why:** live data from cards 5-17 - every op had people in its channel who weren't on the
+       card, often a third or more (card 15: 10 of 12; card 13: 9 of 12; card 17: 10 of 20), some
+       for 3-4 hours.
+     - **Rule:** `credit_event_ops` credits op time and the op attended only to those with an
+       `event_signups` row when it's credited (Going, Maybe, the wait list - any answer) plus the
+       card's `creator_id`. Everyone in the channel still earns voice XP. Sign-ups at credit time
+       count, so joining the card during the op is enough.
+     - **The recap** still lists everyone there; those not on the card come last, "not on the
+       card, so no op time" (`event_recap_text(signed_up=)`).
+     - **Start-up fill-in:** entry 167's backfill inserts every attendee of a credited card; it
+       would undo the rule on the next restart, so `voice_ops.sign_ups_only` (1 for card ops from
+       now on) keeps it to the ops before. Nothing earned before is taken away.
+     - **Not covered:** an Ops session (3+ in the Ops category, no card) still credits whoever is
+       there - there's no card to sign up on. Ops have been held in Star Citizen 1, so it's rare.
 
 ## Where to look for what
 

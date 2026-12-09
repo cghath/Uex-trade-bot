@@ -528,6 +528,8 @@ date - no open item, nothing to record here.
       announces). See PROJECT_CONTEXT.md entry 167
 - [ ] Event XP recaps: per-event XP (`event_xp`, `event_channels`) and a reply on the card when the
       op is credited (`VoiceRanks._recap`). See PROJECT_CONTEXT.md entry 168
+- [ ] Event ops credit op time only to those on the card and its creator (`credit_event_ops`,
+      `voice_ops.sign_ups_only`). See PROJECT_CONTEXT.md entry 169
 - [ ] PR #158 - Fixes from the 2026-11-04 audit: system messages aren't posts (`INTRO_TYPES` in
       analytics and welcome-back), the event roles parser reads a trailing count first. Worth
       porting where aiv2 has welcome-back or event cards. See PROJECT_CONTEXT.md entry 159
