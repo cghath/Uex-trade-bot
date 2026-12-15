@@ -532,6 +532,8 @@ date - no open item, nothing to record here.
       `voice_ops.sign_ups_only`). See PROJECT_CONTEXT.md entry 169
 - [ ] The Org Bank: `/bank` (ledger, pinned board, Bank Access/Contributor/Banker roles, weekly
       post). See PROJECT_CONTEXT.md entry 170
+- [ ] The Org Bank board drawn as a picture (`bot/uex/bank_board.py`, Pillow). See PROJECT_CONTEXT.md
+      entry 171
 - [ ] PR #158 - Fixes from the 2026-11-04 audit: system messages aren't posts (`INTRO_TYPES` in
       analytics and welcome-back), the event roles parser reads a trailing count first. Worth
       porting where aiv2 has welcome-back or event cards. See PROJECT_CONTEXT.md entry 159

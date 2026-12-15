@@ -31,6 +31,7 @@ RUN_XP = 50
 LEAD_XP = 100
 BOARD_DEPOSITS = 8      # deposits on the pinned board
 BOARD_TOP = 5           # top contributors on it, by Bank XP
+BOARD_DEPOSITS_DRAWN = 5  # deposits in the board's picture
 CREW_SHOWN = 6          # crew named on a run's line; the rest are counted
 LEDGER_LINES = 15       # entries /bank ledger shows
 
@@ -160,6 +161,46 @@ def entry_line(entry: Entry) -> str:
         text += f" · {_clip(entry.note, 80)}"
     line = f"`#{entry.id}` {text}"
     return f"~~{line}~~ · voided: {_clip(entry.voided, 80)}" if entry.voided else line
+
+
+def balance_history(entries: list[Entry], now: datetime, days: int = 30) -> list[int]:
+    """The aUEC balance at the end of each of the last `days` days and now, oldest first."""
+    ends = [now - timedelta(days=days - i) for i in range(days)] + [now]
+    return [balance([e for e in entries if e.at <= end])[0] for end in ends]
+
+
+def latest_deposits(entries: list[Entry], count: int) -> list[Entry]:
+    """The latest money in (deposits and runs that paid in), newest first."""
+    return [e for e in sorted(entries, key=lambda e: (e.at, e.id), reverse=True)
+            if e.kind in (DEPOSIT, RUN) and not e.voided][:count]
+
+
+def depositor(entry: Entry) -> int | None:
+    """Whose deposit it was: the donor, or a run's lead (else its first crew member)."""
+    if entry.kind == DEPOSIT:
+        return entry.member_id
+    return next(iter(entry.crew), None)
+
+
+def deposit_what(entry: Entry) -> str:
+    """A deposit in a few words, for the board's picture: no emoji, no mentions."""
+    if entry.kind == DEPOSIT:
+        return entry.items or "donation"
+    kind = RUN_KINDS.get(entry.run_kind or "", "💱 Pay-in").split(" ", 1)[1].lower()
+    return f"{kind} ({len(entry.crew)} crew)" if entry.crew else kind
+
+
+def top_contributors(entries: list[Entry], count: int = BOARD_TOP) -> list[tuple[int, int]]:
+    return sorted(xp_by_member(entries).items(), key=lambda kv: (-kv[1], kv[0]))[:count]
+
+
+def board_caption(bankers: list[int]) -> str:
+    """The text under the board's picture."""
+    lines = []
+    if bankers:
+        lines.append(f"**Banker{'' if len(bankers) == 1 else 's'}:** " + ", ".join(f"<@{uid}>" for uid in bankers))
+    lines.append("-# `/bank me` shows your Bank XP and access · `/bank ledger` the full books")
+    return "\n".join(lines)
 
 
 def board_text(entries: list[Entry], bankers: list[int]) -> str:

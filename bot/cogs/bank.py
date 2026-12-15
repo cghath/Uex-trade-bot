@@ -15,6 +15,8 @@ week's ledger is posted in the bank channel, once a week.
 """
 from __future__ import annotations
 
+import asyncio
+import io
 import logging
 from datetime import datetime, timedelta, timezone
 
@@ -25,9 +27,11 @@ from discord.ext import commands, tasks
 from bot.delivery import send_dm
 from bot.discord_ui import BotLayoutView
 from bot.managed_roles import ManagedRoles
+from bot.uex.bank_board import BoardData, Deposit, Person, render
 from bot.uex.bank import (
     ACCESS_ROLE, ACTIVE_DAYS, BANKER_ROLE, CONTRIBUTOR_ROLE, DEPOSIT, HANDOUT, PAUSED_DM, RUN, RUN_KINDS, SPEND,
-    TIME, Entry, aUEC, balance, board_text, contributors, entry_line, has_access, last_contribution, ledger_text,
+    BOARD_DEPOSITS_DRAWN, TIME, Entry, aUEC, balance, balance_history, board_caption, board_text, deposit_what,
+    depositor, latest_deposits, top_contributors, contributors, entry_line, has_access, last_contribution, ledger_text,
     parse_crew, status_text, unlocked, weekly_text, xp_by_member,
 )
 
@@ -52,12 +56,25 @@ def to_entry(row: dict) -> Entry:
                  note=row["note"], crew=row["crew"], voided=voided)
 
 
-def board_view(text: str) -> BotLayoutView:
+BOARD_FILE = "org-bank.png"
+
+
+def board_view(text: str, *, picture: bool = False) -> BotLayoutView:
+    """The board: its drawn picture with `text` (the bankers) under it - or, when it couldn't be
+    drawn, the whole board as text."""
     view = BotLayoutView(timeout=None)
     box = discord.ui.Container(accent_colour=BOARD_COLOUR)
+    if picture:
+        box.add_item(discord.ui.MediaGallery(discord.MediaGalleryItem(f"attachment://{BOARD_FILE}",
+                                                                      description="The Org Bank board")))
     box.add_item(discord.ui.TextDisplay(text))
     view.add_item(box)
     return view
+
+
+def _picture_asset(user) -> object | None:
+    asset = getattr(user, "display_avatar", None) if user is not None else None
+    return asset.with_size(128).with_static_format("png") if asset is not None else None
 
 
 class Bank(commands.Cog):
@@ -67,7 +84,8 @@ class Bank(commands.Cog):
         self.bot = bot
         self.roles = ManagedRoles(bot, reason="Org Bank")
         self._roles_warned = False
-        self._board: dict[int, str] = {}  # guild id -> the board text last shown
+        self._board: dict[int, str] = {}  # guild id -> what the board last showed
+        self._pictures: dict[str, bytes | None] = {}  # profile picture url -> its bytes
         if start_loop:
             self.sync.start()
 
@@ -126,31 +144,83 @@ class Bank(commands.Cog):
         if channel is None:
             return
         entries = await self.entries(guild.id) if entries is None else entries
-        text = board_text(entries, await self._bankers(guild))
-        if not force and self._board.get(guild.id) == text and settings["board_message_id"]:
+        bankers = await self._bankers(guild)
+        data, assets = self._board_data(guild, entries)
+        icon = guild.icon.with_size(128).with_static_format("png") if getattr(guild, "icon", None) else None
+        key = repr((data, bankers, sorted((uid, str(a.url)) for uid, a in assets.items()), str(icon.url) if icon else None))
+        if not force and self._board.get(guild.id) == key and settings["board_message_id"]:
             return
-        view = board_view(text)
+        png = await self._draw(data, assets, icon)
+        view = board_view(board_caption(bankers) if png else board_text(entries, bankers), picture=png is not None)
+        files = [discord.File(io.BytesIO(png), filename=BOARD_FILE)] if png else []
         if settings["board_message_id"]:
             try:
-                await channel.get_partial_message(settings["board_message_id"]).edit(view=view, allowed_mentions=NO_PINGS)
-                self._board[guild.id] = text
+                await channel.get_partial_message(settings["board_message_id"]).edit(
+                    view=view, attachments=files, allowed_mentions=NO_PINGS)
+                self._board[guild.id] = key
                 return
             except discord.NotFound:
                 pass  # deleted: post a new one
             except discord.HTTPException as exc:
                 logger.warning("Couldn't update the Org Bank board: %s", exc)
                 return
+        if files:  # a file can only be read once
+            files = [discord.File(io.BytesIO(png), filename=BOARD_FILE)]
         try:
-            message = await channel.send(view=view, allowed_mentions=NO_PINGS)
+            message = await channel.send(view=view, files=files, allowed_mentions=NO_PINGS)
         except discord.HTTPException as exc:
             logger.warning("Couldn't post the Org Bank board: %s", exc)
             return
         await self.bot.db.set_bank_board(guild.id, message.id)
-        self._board[guild.id] = text
+        self._board[guild.id] = key
         try:
             await message.pin(reason="The Org Bank board")
         except discord.HTTPException as exc:
             logger.warning("Couldn't pin the Org Bank board (needs Pin Messages there): %s", exc)
+
+    def _board_data(self, guild: discord.Guild, entries: list[Entry]) -> tuple[BoardData, dict[int, object]]:
+        """What the picture shows, and the profile picture of each person in it (by user id)."""
+        people: dict[int, object] = {}
+
+        def name(user_id: int | None) -> str:
+            user = (guild.get_member(user_id) or self.bot.get_user(user_id)) if user_id else None
+            if user is not None:
+                people[user_id] = user
+            return getattr(user, "display_name", None) or getattr(user, "name", None) or "Former member"
+
+        top = [Person(uid, name(uid), xp) for uid, xp in top_contributors(entries)]
+        recent = []
+        for entry in latest_deposits(entries, BOARD_DEPOSITS_DRAWN):
+            uid = depositor(entry)
+            recent.append(Deposit(uid, name(uid), deposit_what(entry), entry.amount,
+                                  entry.kind == DEPOSIT and bool(entry.items)))
+        cash, items = balance(entries)
+        data = BoardData(balance=cash, items=items, history=balance_history(entries, _now()) if entries else [],
+                         top=top, recent=recent, server=getattr(guild, "name", None) or "Star Tech Dynamics")
+        assets = {uid: asset for uid, user in people.items() if (asset := _picture_asset(user)) is not None}
+        return data, assets
+
+    async def _read(self, asset) -> bytes | None:
+        url = str(asset.url)
+        if url not in self._pictures:
+            try:
+                self._pictures[url] = await asset.read()
+            except Exception as exc:  # a picture that won't load becomes an initial
+                logger.info("Couldn't load a profile picture for the Org Bank board: %s", exc)
+                return None
+            if len(self._pictures) > 200:
+                self._pictures.pop(next(iter(self._pictures)))
+        return self._pictures[url]
+
+    async def _draw(self, data: BoardData, assets: dict[int, object], icon) -> bytes | None:
+        """The board's picture as PNG, or None when it can't be drawn (the text board stands in)."""
+        try:
+            pictures = {uid: await self._read(asset) for uid, asset in assets.items()}
+            icon_bytes = await self._read(icon) if icon is not None else None
+            return await asyncio.to_thread(render, data, pictures, icon_bytes)
+        except Exception:
+            logger.exception("Couldn't draw the Org Bank board; posting it as text")
+            return None
 
     async def _log(self, interaction: discord.Interaction, kind: str, **fields) -> None:
         if not await self._is_banker(interaction):
