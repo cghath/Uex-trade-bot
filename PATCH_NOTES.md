@@ -1,7 +1,18 @@
 # Patch Notes
 
 What changed for players, newest first. Each entry bumps the minor version by one (2.0 is
-the oldest entry below); the next new entry is 2.99.
+the oldest entry below); the next new entry is 2.100.
+
+---
+
+## 2.99 - 2026-12-14 - Org Bank: adjustments, what you've put in, and a leaderboard
+
+**New**
+- `/bank leaderboard` posts the Org Bank's top 20 in the channel for everyone to see, by Bank XP or by most donated. Anyone with Bank Access can post it.
+- Bankers can correct the balance with `/bank adjust`: add or take away an amount, or give the balance it should be, always with a reason. It's on the ledger for everyone with access to see, gives nobody Bank XP and isn't counted as a deposit.
+
+**Changed**
+- `/bank me` now shows what you've put in: aUEC donated, items donated (at their value), and the runs you've flown that paid into the bank, with what they brought in.
 
 ---
 

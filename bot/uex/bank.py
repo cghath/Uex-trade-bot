@@ -36,7 +36,8 @@ CREW_SHOWN = 6          # crew named on a run's line; the rest are counted
 LEDGER_LINES = 15       # entries /bank ledger shows
 
 ACCESS_ROLE, CONTRIBUTOR_ROLE, BANKER_ROLE = "Bank Access", "Contributor", "Banker"
-DEPOSIT, RUN, SPEND, HANDOUT = "deposit", "run", "spend", "handout"
+DEPOSIT, RUN, SPEND, HANDOUT, ADJUST = "deposit", "run", "spend", "handout", "adjust"
+LEADERBOARD_SIZE = 20
 RUN_KINDS = {"gold": "🪙 Gold run", "mining": "⛏️ Mining op", "salvage": "♻️ Salvage op",
              "trading": "📦 Trading run", "bounty": "🎯 Bounty op", "sale": "💱 Sale"}
 TIME = "%Y-%m-%d %H:%M:%S"
@@ -95,7 +96,38 @@ def balance(entries: list[Entry]) -> tuple[int, int]:
             cash += entry.amount
         elif entry.kind == SPEND:
             cash -= entry.amount
+        elif entry.kind == ADJUST:
+            cash += entry.amount
     return cash, items
+
+
+@dataclass
+class Giving:
+    """What one member has put in: aUEC donated, items donated (as valued), runs flown or led
+    that paid in, and what those runs brought in."""
+    donated: int = 0
+    items: int = 0
+    runs: int = 0
+    run_total: int = 0
+
+
+def giving(entries: list[Entry]) -> dict[int, Giving]:
+    totals: dict[int, Giving] = {}
+    for entry in entries:
+        if entry.voided:
+            continue
+        if entry.kind == DEPOSIT and entry.member_id:
+            given = totals.setdefault(entry.member_id, Giving())
+            if entry.items:
+                given.items += entry.amount
+            else:
+                given.donated += entry.amount
+        elif entry.kind == RUN:
+            for uid in entry.crew:
+                given = totals.setdefault(uid, Giving())
+                given.runs += 1
+                given.run_total += entry.amount
+    return totals
 
 
 def last_contribution(entries: list[Entry], user_id: int) -> datetime | None:
@@ -153,11 +185,14 @@ def entry_line(entry: Entry) -> str:
                 text += f" +{len(crew) - CREW_SHOWN} more"
     elif entry.kind == SPEND:
         text = f"🛒 Spent {aUEC(entry.amount)}: {_clip(entry.note or '')}"
+    elif entry.kind == ADJUST:
+        sign = "+" if entry.amount >= 0 else "-"
+        text = f"⚖️ Balance adjusted {sign}{aUEC(abs(entry.amount))}: {_clip(entry.note or '')}"
     else:
         text = f"🎁 Handed to {who}: {_clip(entry.items or '')}"
         if entry.amount:
             text += f" · worth {aUEC(entry.amount)}"
-    if entry.note and entry.kind != SPEND:
+    if entry.note and entry.kind not in (SPEND, ADJUST):
         text += f" · {_clip(entry.note, 80)}"
     line = f"`#{entry.id}` {text}"
     return f"~~{line}~~ · voided: {_clip(entry.voided, 80)}" if entry.voided else line
@@ -241,11 +276,13 @@ def weekly_text(entries: list[Entry], now: datetime) -> str:
     came_in = sum(e.amount for e in week if e.kind == RUN or (e.kind == DEPOSIT and not e.items))
     items_in = sum(e.amount for e in week if e.kind == DEPOSIT and e.items)
     went_out = sum(e.amount for e in week if e.kind == SPEND)
+    adjusted = sum(e.amount for e in week if e.kind == ADJUST)
     handouts = sum(1 for e in week if e.kind == HANDOUT)
     cash, items = balance(entries)
     lines = ["📒 **Org Bank: the week**",
              f"In: {aUEC(came_in)}" + (f" plus items valued {aUEC(items_in)}" if items_in else ""),
-             f"Out: {aUEC(went_out)} · {handouts} hand-out{'' if handouts == 1 else 's'}",
+             f"Out: {aUEC(went_out)} · {handouts} hand-out{'' if handouts == 1 else 's'}"
+             + (f" · adjusted {'+' if adjusted > 0 else '-'}{aUEC(abs(adjusted))}" if adjusted else ""),
              f"Balance: **{aUEC(cash)}**" + (f" · items valued {aUEC(items)}" if items else "")]
     top = sorted(xp_by_member(week).items(), key=lambda kv: (-kv[1], kv[0]))[:5]
     if top:
@@ -254,12 +291,19 @@ def weekly_text(entries: list[Entry], now: datetime) -> str:
 
 
 def status_text(name: str, *, xp: int, voice_minutes: int, ops: int, recent_minutes: int,
-                last: datetime | None, now: datetime) -> str:
-    """/bank me: Bank XP, and where you stand for Bank Access and Contributor."""
+                last: datetime | None, now: datetime, given: Giving | None = None) -> str:
+    """/bank me: Bank XP, what you've put in, and where you stand for Bank Access and Contributor."""
     is_unlocked = unlocked(voice_minutes, ops)
     contributor = last is not None and last >= now - timedelta(days=CONTRIBUTOR_DAYS)
     access = has_access(is_unlocked, recent_minutes, contributor)
+    given = given or Giving()
     lines = [f"🏦 **{name}** · {xp:,} Bank XP"]
+    donated = f"💰 Donated: {aUEC(given.donated)}"
+    if given.items:
+        donated += f" + items valued {aUEC(given.items)} ({aUEC(given.donated + given.items)} in all)"
+    lines.append(donated)
+    if given.runs:
+        lines.append(f"🪙 Runs flown: {given.runs}, bringing in {aUEC(given.run_total)}")
     if contributor:
         lines.append(f"⭐ Contributor until <t:{int((last + timedelta(days=CONTRIBUTOR_DAYS)).timestamp())}:D>")
     else:
@@ -273,6 +317,36 @@ def status_text(name: str, *, xp: int, voice_minutes: int, ops: int, recent_minu
     else:
         lines.append(f"⏸️ Bank Access is paused: spend about {ACTIVE_MINUTES} minutes in voice with others "
                      "and it comes back within half an hour.")
+    return "\n".join(lines)
+
+
+def leaderboard_text(entries: list[Entry], by: str = "xp", size: int = LEADERBOARD_SIZE) -> str:
+    """/bank leaderboard: the top `size` by Bank XP (or `by` "given": aUEC and items donated)."""
+    xp, given = xp_by_member(entries), giving(entries)
+    people = set(xp) | {uid for uid, g in given.items() if g.donated or g.items}
+
+    def donated(uid: int) -> int:
+        g = given.get(uid, Giving())
+        return g.donated + g.items
+
+    rank = (lambda uid: (-donated(uid), -xp.get(uid, 0), uid)) if by == "given" else (
+        lambda uid: (-xp.get(uid, 0), -donated(uid), uid))
+    order = [uid for uid in sorted(people, key=rank) if (donated(uid) if by == "given" else xp.get(uid, 0))][:size]
+    title = "most donated" if by == "given" else "Bank XP"
+    lines = [f"## 🏆 Org Bank leaderboard · top {size} by {title}"]
+    medals = ["🥇", "🥈", "🥉"]
+    for place, uid in enumerate(order, start=1):
+        g = given.get(uid, Giving())
+        mark = medals[place - 1] if place <= 3 else f"`{place:>2}`"
+        parts = [f"{xp.get(uid, 0):,} XP"]
+        if donated(uid):
+            parts.append(f"{aUEC(donated(uid))} donated")
+        if g.runs:
+            parts.append(f"{g.runs} run{'' if g.runs == 1 else 's'}")
+        lines.append(f"{mark} <@{uid}> · " + " · ".join(parts))
+    if not order:
+        lines.append("Nobody yet: donate or fly a run that pays in to be the first.")
+    lines.append("-# `/bank me` shows your own Bank XP and what you've put in")
     return "\n".join(lines)
 
 

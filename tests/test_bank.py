@@ -117,6 +117,43 @@ def test_the_balance_over_the_last_month():
     assert len(history) == 31 and history[0] == 1_000 and history[-1] == 1_200 and history[25] == 1_500
 
 
+def test_an_adjustment_moves_only_the_balance():
+    from bot.uex.bank import ADJUST
+    entries = [_e(1, DEPOSIT, 1_000_000, member_id=1), _e(2, ADJUST, -150_000, note="transfer fees"),
+               _e(3, ADJUST, 2_000_000, note="starting balance")]
+    assert balance(entries) == (2_850_000, 0) and xp_by_member(entries) == {1: 32}, "no XP for an adjustment"
+    assert entry_line(entries[1]) == "`#2` ⚖️ Balance adjusted -150,000 aUEC: transfer fees"
+    assert entry_line(entries[2]) == "`#3` ⚖️ Balance adjusted +2,000,000 aUEC: starting balance"
+    assert "Out: 0 aUEC · 0 hand-outs · adjusted +1,850,000 aUEC" in weekly_text(entries, NOW)
+    assert "None yet." not in board_text(entries, []) and "adjusted" not in board_text(entries, []), "not a deposit"
+
+
+def test_bank_me_shows_what_you_put_in():
+    from bot.uex.bank import giving
+    entries = [_e(1, DEPOSIT, 1_000_000, member_id=1), _e(2, DEPOSIT, 250_000, member_id=1, items="ore"),
+               _e(3, RUN, 4_000_000, run_kind="gold", crew={2: True, 1: False}),
+               _e(4, DEPOSIT, 9_000_000, member_id=1, voided="typo")]
+    given = giving(entries)
+    text = status_text("Nova", xp=10, voice_minutes=0, ops=0, recent_minutes=0, last=NOW, now=NOW, given=given[1])
+    assert "💰 Donated: 1,000,000 aUEC + items valued 250,000 aUEC (1,250,000 aUEC in all)" in text
+    assert "🪙 Runs flown: 1, bringing in 4,000,000 aUEC" in text
+    none = status_text("Nova", xp=0, voice_minutes=0, ops=0, recent_minutes=0, last=None, now=NOW)
+    assert "💰 Donated: 0 aUEC" in none and "Runs flown" not in none
+
+
+def test_the_leaderboard_is_the_top_20_by_xp_or_by_donations():
+    from bot.uex.bank import leaderboard_text
+    entries = [_e(i, DEPOSIT, 10_000 * i * i, member_id=i) for i in range(1, 26)]
+    entries.append(_e(30, RUN, 100, run_kind="gold", crew={99: True}))       # 100 XP, nothing donated
+    by_xp = leaderboard_text(entries).splitlines()
+    assert by_xp[0] == "## 🏆 Org Bank leaderboard · top 20 by Bank XP" and len(by_xp) == 22
+    assert by_xp[1] == "🥇 <@99> · 100 XP · 1 run" and by_xp[2].startswith("🥈 <@25> · 79 XP · 6,250,000 aUEC donated")
+    assert by_xp[4].startswith("` 4` <@23>")
+    by_given = leaderboard_text(entries, "given").splitlines()
+    assert by_given[1].startswith("🥇 <@25>") and "<@99>" not in "\n".join(by_given), "a run isn't a donation"
+    assert "Nobody yet" in leaderboard_text([])
+
+
 def test_bank_me_says_where_you_stand():
     locked = status_text("Nova", xp=0, voice_minutes=100, ops=0, recent_minutes=100, last=None, now=NOW)
     assert "🔒 Bank Access unlocks after 5h in voice with others (3h 20m to go) or one op." in locked
@@ -216,8 +253,11 @@ class FakeInteraction:
         self.guild, self.user, self.guild_id = guild, user, guild.id
         self.replies = []
 
+        self.kwargs = []
+
         async def send_message(content=None, **kwargs):
             self.replies.append(content)
+            self.kwargs.append(kwargs)
 
         async def defer(**kwargs):
             pass
@@ -377,6 +417,77 @@ def test_the_ledger_is_for_bank_access_and_the_week_is_posted_once(tmp_path):
     assert asks[0].startswith("The books are open to everyone with Bank Access")
     assert asks[1].startswith("**Org Bank** · balance 100,000 aUEC")
     assert len(weekly) == 1
+
+
+def test_adjust_takes_an_amount_or_the_balance_it_should_be(tmp_path):
+    async def run():
+        cog, db, guild, channel, owner, _ = await _make(tmp_path)
+        nobody = guild.add(FakeMember(1))
+        me = FakeInteraction(guild, owner)
+        await Bank.deposit.callback(cog, me, nobody, 1_000_000, None, None)
+        await Bank.adjust.callback(cog, me, "transfer fees", -150_000, None)
+        await Bank.adjust.callback(cog, me, "counted in game", None, 12_000_000)
+        await Bank.adjust.callback(cog, me, "again", None, 12_000_000)
+        await Bank.adjust.callback(cog, me, "both", 5, 5)
+        await Bank.adjust.callback(cog, me, "neither", None, None)
+        refused = FakeInteraction(guild, nobody)
+        await Bank.adjust.callback(cog, refused, "sneaky", 1_000_000, None)
+        return me.replies, refused.replies, await cog.entries(GUILD_ID)
+
+    replies, refused, entries = asyncio.run(run())
+    assert [(e.kind, e.amount, e.note) for e in entries[1:]] == [
+        ("adjust", -150_000, "transfer fees"), ("adjust", 11_150_000, "counted in game")]
+    assert balance(entries)[0] == 12_000_000
+    assert replies[3] == "The balance is already that: nothing to adjust."
+    assert replies[4].startswith("Give either an amount") and replies[5].startswith("Give either an amount")
+    assert refused == [NOT_A_BANKER]
+
+
+def test_the_leaderboard_is_posted_for_everyone_but_only_by_bank_access(tmp_path):
+    async def run():
+        cog, db, guild, channel, owner, _ = await _make(tmp_path)
+        access = next(r for r in guild.roles if r.name == ACCESS_ROLE)
+        outsider, insider = guild.add(FakeMember(1)), guild.add(FakeMember(2, roles=[access]))
+        await Bank.deposit.callback(cog, FakeInteraction(guild, owner), insider, 100_000, None, None)
+        asks = []
+        for who in (outsider, insider):
+            interaction = FakeInteraction(guild, who)
+            await Bank.leaderboard.callback(cog, interaction, "xp")
+            asks.append((interaction.replies[0], interaction.kwargs[0]))
+        return asks
+
+    (no, no_kwargs), (yes, yes_kwargs) = asyncio.run(run())
+    assert no.startswith("The leaderboard is for everyone with Bank Access") and no_kwargs["ephemeral"]
+    assert yes is None and not yes_kwargs.get("ephemeral"), "posted for the whole channel"
+    text = yes_kwargs["view"].children[0].children[0].content
+    assert "🥇 <@2> · 10 XP · 100,000 aUEC donated" in text
+    mentions = yes_kwargs["allowed_mentions"]
+    assert (mentions.users, mentions.roles, mentions.everyone) == (False, False, False)
+
+
+def test_a_ledger_made_before_adjustments_is_rebuilt_with_its_entries(tmp_path):
+    import sqlite3
+
+    path = tmp_path / "old.sqlite3"
+    conn = sqlite3.connect(path)
+    conn.execute("""CREATE TABLE bank_entries (id INTEGER PRIMARY KEY AUTOINCREMENT, guild_id INTEGER NOT NULL,
+        kind TEXT NOT NULL CHECK (kind IN ('deposit', 'run', 'spend', 'handout')), at TEXT NOT NULL,
+        logged_by INTEGER NOT NULL, member_id INTEGER, amount INTEGER NOT NULL DEFAULT 0, items TEXT,
+        run_kind TEXT, note TEXT, voided_at TEXT, voided_by INTEGER, void_reason TEXT)""")
+    conn.execute("INSERT INTO bank_entries (guild_id, kind, at, logged_by, member_id, amount) "
+                 "VALUES (?, 'deposit', '2026-12-14 18:00:00', 1, 2, 500)", (GUILD_ID,))
+    conn.commit()
+    conn.close()
+
+    async def run():
+        db = Database(path, Fernet(Fernet.generate_key()))
+        await db.init()
+        await db.init()   # once only
+        new = await db.add_bank_entry(GUILD_ID, "adjust", at=NOW.strftime(TIME), logged_by=1, amount=-5, note="fee")
+        return new, [(r["id"], r["kind"], r["amount"]) for r in await db.bank_entries(GUILD_ID)]
+
+    new, rows = asyncio.run(run())
+    assert rows == [(1, "deposit", 500), (2, "adjust", -5)] and new == 2
 
 
 def test_entries_keep_their_crew_and_time(tmp_path):

@@ -34,8 +34,8 @@ from bot.discord_ui import BotLayoutView
 from bot.managed_roles import ManagedRoles
 from bot.uex.bank_board import BoardData, Deposit, Person, render
 from bot.uex.bank import (
-    ACCESS_ROLE, ACTIVE_DAYS, BANKER_ROLE, CONTRIBUTOR_ROLE, DEPOSIT, HANDOUT, PAUSED_DM, RUN, RUN_KINDS, SPEND,
-    BOARD_DEPOSITS_DRAWN, TIME, Entry, aUEC, balance, balance_history, board_caption, board_text, deposit_what,
+    ACCESS_ROLE, ACTIVE_DAYS, ADJUST, BANKER_ROLE, CONTRIBUTOR_ROLE, DEPOSIT, HANDOUT, PAUSED_DM, RUN, RUN_KINDS, SPEND,
+    BOARD_DEPOSITS_DRAWN, TIME, Entry, aUEC, giving, leaderboard_text, balance, balance_history, board_caption, board_text, deposit_what,
     depositor, latest_deposits, top_contributors, contributors, entry_line, has_access, last_contribution, ledger_text,
     parse_crew, status_text, unlocked, weekly_text, xp_by_member,
 )
@@ -337,6 +337,37 @@ class Bank(commands.Cog):
                       what: app_commands.Range[str, 1, 200], value: app_commands.Range[int, 0, MAX_AMOUNT] = 0) -> None:
         await self._log(interaction, HANDOUT, member_id=member.id, items=what, amount=value)
 
+    @bank.command(name="adjust", description="Bankers: correct the balance (fees, a wipe, a starting balance), with a reason.")
+    @app_commands.describe(reason="Why, e.g. transfer fees, starting balance, 4.1 wipe",
+                           amount="aUEC to add, or take away with a minus, e.g. -150000",
+                           set_to="Or: what the balance should be; the difference is logged")
+    async def adjust(self, interaction: discord.Interaction, reason: app_commands.Range[str, 1, 200],
+                     amount: app_commands.Range[int, -MAX_AMOUNT, MAX_AMOUNT] | None = None,
+                     set_to: app_commands.Range[int, 0, MAX_AMOUNT] | None = None) -> None:
+        if (amount is None) == (set_to is None):
+            await interaction.response.send_message("Give either an amount to add or take away, or `set_to` - "
+                                                    "not both.", ephemeral=True)
+            return
+        if set_to is not None:
+            amount = set_to - balance(await self.entries(interaction.guild.id))[0]
+        if amount == 0:
+            await interaction.response.send_message("The balance is already that: nothing to adjust.", ephemeral=True)
+            return
+        await self._log(interaction, ADJUST, amount=amount, note=reason)
+
+    @bank.command(name="leaderboard", description="Post the Org Bank's top 20 for everyone in this channel to see.")
+    @app_commands.describe(by="Rank by Bank XP (default) or by how much was donated")
+    @app_commands.choices(by=[app_commands.Choice(name="Bank XP", value="xp"),
+                              app_commands.Choice(name="Most donated", value="given")])
+    async def leaderboard(self, interaction: discord.Interaction, by: str = "xp") -> None:
+        access = await self._role_id(interaction.guild, ACCESS_ROLE)
+        if not (any(r.id == access for r in getattr(interaction.user, "roles", [])) or await self._is_banker(interaction)):
+            await interaction.response.send_message("The leaderboard is for everyone with Bank Access: `/bank me` "
+                                                    "shows how to get it.", ephemeral=True)
+            return
+        text = leaderboard_text(await self.entries(interaction.guild.id), by)
+        await interaction.response.send_message(view=board_view(text), allowed_mentions=NO_PINGS)
+
     @bank.command(name="void", description="Bankers: void a ledger entry logged by mistake (it stays, struck out).")
     @app_commands.describe(entry="The entry's number, e.g. 12 for #12", reason="Why it's voided")
     async def void(self, interaction: discord.Interaction, entry: int, reason: app_commands.Range[str, 1, 200]) -> None:
@@ -373,7 +404,8 @@ class Bank(commands.Cog):
         recent = await self.bot.db.recent_activity_minutes(guild.id, since.strftime("%Y-%m-%d"), since.strftime(TIME))
         text = status_text(discord.utils.escape_markdown(user.display_name), xp=xp_by_member(entries).get(user.id, 0),
                            voice_minutes=row["minutes"] if row else 0, ops=row["ops"] if row else 0,
-                           recent_minutes=recent.get(user.id, 0), last=last_contribution(entries, user.id), now=now)
+                           recent_minutes=recent.get(user.id, 0), last=last_contribution(entries, user.id), now=now,
+                           given=giving(entries).get(user.id))
         await interaction.response.send_message(text, ephemeral=True)
 
     @bank.command(name="setup", description="Admins: set the bank channel, make the bank's roles and post the board.")
