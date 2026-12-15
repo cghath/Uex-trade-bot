@@ -538,6 +538,8 @@ date - no open item, nothing to record here.
       See PROJECT_CONTEXT.md entry 172
 - [ ] Org Bank `/bank adjust` (entry kind `adjust`, CHECK rebuild), `/bank me` giving, `/bank leaderboard`
       (top 20, public). See PROJECT_CONTEXT.md entry 173
+- [ ] Bank ranks (`BANK_RANKS`, `Bank.bank_ranks`, `bank_ranks` table, rank-ups in #stdynamics-bot).
+      See PROJECT_CONTEXT.md entry 174
 - [ ] PR #158 - Fixes from the 2026-11-04 audit: system messages aren't posts (`INTRO_TYPES` in
       analytics and welcome-back), the event roles parser reads a trailing count first. Worth
       porting where aiv2 has welcome-back or event cards. See PROJECT_CONTEXT.md entry 159

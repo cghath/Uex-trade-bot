@@ -900,6 +900,13 @@ CREATE TABLE IF NOT EXISTS bank_crew (
     lead INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (entry_id, user_id)
 );
+-- The highest bank rank announced for each member (entry 174), so a rank-up is told once.
+CREATE TABLE IF NOT EXISTS bank_ranks (
+    guild_id INTEGER NOT NULL,
+    user_id INTEGER NOT NULL,
+    rank_index INTEGER NOT NULL,
+    PRIMARY KEY (guild_id, user_id)
+);
 CREATE TABLE IF NOT EXISTS bank_access (
     guild_id INTEGER NOT NULL,
     user_id INTEGER NOT NULL,
@@ -5469,6 +5476,17 @@ class Database:
             cursor = await db.execute(
                 """UPDATE bank_entries SET voided_at = ?, voided_by = ?, void_reason = ?
                    WHERE guild_id = ? AND id = ? AND voided_at IS NULL""", (at, by, reason, guild_id, entry_id))
+            await db.commit()
+        return cursor.rowcount > 0
+
+    async def claim_bank_rank(self, guild_id: int, user_id: int, index: int) -> bool:
+        """Record `index` as the bank rank announced for this member if it's higher than the one
+        recorded. True when this call raised it - only then is the rank-up announced."""
+        async with self.connect() as db:
+            cursor = await db.execute(
+                """INSERT INTO bank_ranks (guild_id, user_id, rank_index) VALUES (?, ?, ?)
+                   ON CONFLICT(guild_id, user_id) DO UPDATE SET rank_index = excluded.rank_index
+                   WHERE bank_ranks.rank_index < excluded.rank_index""", (guild_id, user_id, index))
             await db.commit()
         return cursor.rowcount > 0
 
