@@ -39,6 +39,9 @@ CATEGORIES: list[tuple[str, str, list[str]]] = [
     ("🎖️ Voice Ranks", "Ranks earned from time in voice with others, and from time at ops. Never audio.", [
         "rank", "ranks", "rank-leaderboard",
     ]),
+    ("🏦 Org Bank", "The org's bank: your Bank XP and access, the books, and (for bankers) logging.", [
+        "bank",
+    ]),
     ("🧾 Trade Log & Leaderboard", "Your personal ledger, UEX-recorded history, and server standings.", [
         "trade-log-add", "trade-log", "uex-trades", "leaderboard",
     ]),

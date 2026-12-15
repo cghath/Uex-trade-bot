@@ -1,0 +1,344 @@
+"""The Star Tech Dynamics Org Bank (rules and wording in bot/uex/bank.py).
+
+/bank setup points the bot at the bank channel (made by staff, who let the Bank Access role see
+it) and makes the bot's roles: Bank Access, Contributor and Banker - no permissions, so holding
+one grants nothing by itself. Give Banker to whoever keeps the books.
+
+Logging is for the owner, moderators (Moderate Members) and Bankers: /bank deposit, run, spend,
+handout and void. Each entry is posted in the bank channel, and the pinned board at the top of it
+- the balance, the bankers, the top contributors and the latest deposits - is edited to match.
+/bank ledger shows the books to anyone with Bank Access; /bank me is anyone's own standing.
+
+Every SYNC_MINUTES the roles are put right from voice ranks' data and the ledger. Losing Bank
+Access is told by DM, once (bank_access remembers who had it). Mondays from noon Eastern the
+week's ledger is posted in the bank channel, once a week.
+"""
+from __future__ import annotations
+
+import logging
+from datetime import datetime, timedelta, timezone
+
+import discord
+from discord import app_commands
+from discord.ext import commands, tasks
+
+from bot.delivery import send_dm
+from bot.discord_ui import BotLayoutView
+from bot.managed_roles import ManagedRoles
+from bot.uex.bank import (
+    ACCESS_ROLE, ACTIVE_DAYS, BANKER_ROLE, CONTRIBUTOR_ROLE, DEPOSIT, HANDOUT, PAUSED_DM, RUN, RUN_KINDS, SPEND,
+    TIME, Entry, aUEC, balance, board_text, contributors, entry_line, has_access, last_contribution, ledger_text,
+    parse_crew, status_text, unlocked, weekly_text, xp_by_member,
+)
+
+logger = logging.getLogger("uexbot.bank")
+
+SYNC_MINUTES = 30
+WEEKLY_HOUR_UTC = 17          # Mondays from noon Eastern (17:00 UTC in winter, 1 PM in summer)
+BOARD_COLOUR = discord.Colour(0xC9A227)
+MAX_AMOUNT = 1_000_000_000_000
+NO_PINGS = discord.AllowedMentions.none()
+NOT_A_BANKER = "Only the owner, moderators and Bankers can log to the Org Bank."
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def to_entry(row: dict) -> Entry:
+    voided = (row["void_reason"] or "no reason given") if row["voided_at"] else None
+    return Entry(id=row["id"], kind=row["kind"], at=datetime.strptime(row["at"], TIME).replace(tzinfo=timezone.utc),
+                 amount=row["amount"], member_id=row["member_id"], items=row["items"], run_kind=row["run_kind"],
+                 note=row["note"], crew=row["crew"], voided=voided)
+
+
+def board_view(text: str) -> BotLayoutView:
+    view = BotLayoutView(timeout=None)
+    box = discord.ui.Container(accent_colour=BOARD_COLOUR)
+    box.add_item(discord.ui.TextDisplay(text))
+    view.add_item(box)
+    return view
+
+
+class Bank(commands.Cog):
+    bank = app_commands.Group(name="bank", description="The Star Tech Dynamics Org Bank.", guild_only=True)
+
+    def __init__(self, bot: commands.Bot, *, start_loop: bool = True) -> None:
+        self.bot = bot
+        self.roles = ManagedRoles(bot, reason="Org Bank")
+        self._roles_warned = False
+        self._board: dict[int, str] = {}  # guild id -> the board text last shown
+        if start_loop:
+            self.sync.start()
+
+    def cog_unload(self) -> None:
+        self.sync.cancel()
+
+    # -- who may do what --------------------------------------------------------
+
+    async def _role_id(self, guild: discord.Guild, name: str) -> int | None:
+        try:
+            return (await self.roles.ids(guild)).get(name)
+        except Exception:
+            logger.exception("Couldn't read the Org Bank's role ids")
+            return None
+
+    async def _is_banker(self, interaction: discord.Interaction) -> bool:
+        if await self.bot.is_owner(interaction.user):
+            return True
+        perms = getattr(interaction.user, "guild_permissions", None)
+        if perms is not None and (perms.administrator or perms.moderate_members):
+            return True
+        banker = await self._role_id(interaction.guild, BANKER_ROLE)
+        return banker is not None and any(r.id == banker for r in getattr(interaction.user, "roles", []))
+
+    async def _bankers(self, guild: discord.Guild) -> list[int]:
+        """The owner, then everyone holding Banker."""
+        ids = [guild.owner_id] if guild.owner_id else []
+        banker = await self._role_id(guild, BANKER_ROLE)
+        role = guild.get_role(banker) if banker else None
+        ids += sorted(m.id for m in getattr(role, "members", []) if m.id not in ids and not m.bot)
+        return ids
+
+    # -- the ledger -------------------------------------------------------------
+
+    async def entries(self, guild_id: int) -> list[Entry]:
+        return [to_entry(row) for row in await self.bot.db.bank_entries(guild_id)]
+
+    def _channel(self, guild: discord.Guild, settings: dict | None):
+        if not settings or not settings.get("channel_id"):
+            return None
+        return guild.get_channel(settings["channel_id"]) or self.bot.get_channel(settings["channel_id"])
+
+    async def _post(self, guild: discord.Guild, text: str) -> None:
+        channel = self._channel(guild, await self.bot.db.get_bank_settings(guild.id))
+        if channel is None:
+            return
+        try:
+            await channel.send(text, allowed_mentions=NO_PINGS)
+        except discord.HTTPException as exc:
+            logger.warning("Couldn't post to the Org Bank channel: %s", exc)
+
+    async def refresh_board(self, guild: discord.Guild, entries: list[Entry] | None = None, *, force: bool = False) -> None:
+        """Edit the pinned board to match the ledger (posted and pinned when there's none yet)."""
+        settings = await self.bot.db.get_bank_settings(guild.id)
+        channel = self._channel(guild, settings)
+        if channel is None:
+            return
+        entries = await self.entries(guild.id) if entries is None else entries
+        text = board_text(entries, await self._bankers(guild))
+        if not force and self._board.get(guild.id) == text and settings["board_message_id"]:
+            return
+        view = board_view(text)
+        if settings["board_message_id"]:
+            try:
+                await channel.get_partial_message(settings["board_message_id"]).edit(view=view, allowed_mentions=NO_PINGS)
+                self._board[guild.id] = text
+                return
+            except discord.NotFound:
+                pass  # deleted: post a new one
+            except discord.HTTPException as exc:
+                logger.warning("Couldn't update the Org Bank board: %s", exc)
+                return
+        try:
+            message = await channel.send(view=view, allowed_mentions=NO_PINGS)
+        except discord.HTTPException as exc:
+            logger.warning("Couldn't post the Org Bank board: %s", exc)
+            return
+        await self.bot.db.set_bank_board(guild.id, message.id)
+        self._board[guild.id] = text
+        try:
+            await message.pin(reason="The Org Bank board")
+        except discord.HTTPException as exc:
+            logger.warning("Couldn't pin the Org Bank board (needs Pin Messages there): %s", exc)
+
+    async def _log(self, interaction: discord.Interaction, kind: str, **fields) -> None:
+        if not await self._is_banker(interaction):
+            await interaction.response.send_message(NOT_A_BANKER, ephemeral=True)
+            return
+        guild = interaction.guild
+        entry_id = await self.bot.db.add_bank_entry(guild.id, kind, at=_now().strftime(TIME),
+                                                    logged_by=interaction.user.id, **fields)
+        entries = await self.entries(guild.id)
+        line = entry_line(next(e for e in entries if e.id == entry_id))
+        cash, _ = balance(entries)
+        await interaction.response.send_message(f"Logged {line}\nBalance: **{aUEC(cash)}**", ephemeral=True,
+                                                allowed_mentions=NO_PINGS)
+        await self._post(guild, line)
+        await self.refresh_board(guild, entries)
+
+    # -- commands ---------------------------------------------------------------
+
+    @bank.command(name="deposit", description="Bankers: log a donation of aUEC, or of items at the value you give them.")
+    @app_commands.describe(member="Who donated", amount="aUEC donated, or what the items are worth in aUEC",
+                           items="For items: what was donated, e.g. 12 SCU Quantainium (quality 800)",
+                           note="Anything else worth noting")
+    async def deposit(self, interaction: discord.Interaction, member: discord.Member,
+                      amount: app_commands.Range[int, 1, MAX_AMOUNT], items: app_commands.Range[str, 1, 200] | None = None,
+                      note: app_commands.Range[str, 1, 200] | None = None) -> None:
+        await self._log(interaction, DEPOSIT, member_id=member.id, amount=amount, items=items, note=note)
+
+    @bank.command(name="run", description="Bankers: log a gold run or other op that paid into the bank, with its crew.")
+    @app_commands.describe(kind="What paid in", amount="aUEC it brought in",
+                           lead="Who led it", crew="Everyone who flew it: @mention them", note="Anything else worth noting")
+    @app_commands.choices(kind=[app_commands.Choice(name=label.split(" ", 1)[1], value=key)
+                                for key, label in RUN_KINDS.items()])
+    async def run(self, interaction: discord.Interaction, kind: str, amount: app_commands.Range[int, 1, MAX_AMOUNT],
+                  lead: discord.Member | None = None, crew: str | None = None,
+                  note: app_commands.Range[str, 1, 200] | None = None) -> None:
+        flown = {lead.id: True} if lead else {}
+        for user_id in parse_crew(crew):
+            flown.setdefault(user_id, False)
+        await self._log(interaction, RUN, amount=amount, run_kind=kind, crew=flown, note=note)
+
+    @bank.command(name="spend", description="Bankers: log aUEC spent from the bank, and what on.")
+    @app_commands.describe(amount="aUEC spent", what="What it bought, e.g. 32 SCU Quantainium for rifle upgrades")
+    async def spend(self, interaction: discord.Interaction, amount: app_commands.Range[int, 1, MAX_AMOUNT],
+                    what: app_commands.Range[str, 1, 200]) -> None:
+        await self._log(interaction, SPEND, amount=amount, note=what)
+
+    @bank.command(name="handout", description="Bankers: log gear handed to a member (it's posted for everyone).")
+    @app_commands.describe(member="Who got it", what="What they got, e.g. upgraded P8-AR",
+                           value="What it's worth in aUEC, if you want it on the books")
+    async def handout(self, interaction: discord.Interaction, member: discord.Member,
+                      what: app_commands.Range[str, 1, 200], value: app_commands.Range[int, 0, MAX_AMOUNT] = 0) -> None:
+        await self._log(interaction, HANDOUT, member_id=member.id, items=what, amount=value)
+
+    @bank.command(name="void", description="Bankers: void a ledger entry logged by mistake (it stays, struck out).")
+    @app_commands.describe(entry="The entry's number, e.g. 12 for #12", reason="Why it's voided")
+    async def void(self, interaction: discord.Interaction, entry: int, reason: app_commands.Range[str, 1, 200]) -> None:
+        if not await self._is_banker(interaction):
+            await interaction.response.send_message(NOT_A_BANKER, ephemeral=True)
+            return
+        guild = interaction.guild
+        if not await self.bot.db.void_bank_entry(guild.id, entry, at=_now().strftime(TIME), by=interaction.user.id,
+                                                 reason=reason):
+            await interaction.response.send_message(f"There's no entry #{entry} that isn't already voided.", ephemeral=True)
+            return
+        entries = await self.entries(guild.id)
+        line = entry_line(next(e for e in entries if e.id == entry))
+        await interaction.response.send_message(f"Voided: {line}", ephemeral=True, allowed_mentions=NO_PINGS)
+        await self._post(guild, line)
+        await self.refresh_board(guild, entries)
+
+    @bank.command(name="ledger", description="The Org Bank's books: the balance and the latest entries.")
+    async def ledger(self, interaction: discord.Interaction) -> None:
+        access = await self._role_id(interaction.guild, ACCESS_ROLE)
+        if not (any(r.id == access for r in getattr(interaction.user, "roles", [])) or await self._is_banker(interaction)):
+            await interaction.response.send_message("The books are open to everyone with Bank Access: `/bank me` "
+                                                    "shows how to get it.", ephemeral=True)
+            return
+        await interaction.response.send_message(ledger_text(await self.entries(interaction.guild.id)), ephemeral=True,
+                                                allowed_mentions=NO_PINGS)
+
+    @bank.command(name="me", description="Your Bank XP, and where you stand for Bank Access and Contributor.")
+    async def me(self, interaction: discord.Interaction) -> None:
+        guild, user, now = interaction.guild, interaction.user, _now()
+        entries = await self.entries(guild.id)
+        row = await self.bot.db.get_voice_member(guild.id, user.id)
+        since = now - timedelta(days=ACTIVE_DAYS)
+        recent = await self.bot.db.recent_activity_minutes(guild.id, since.strftime("%Y-%m-%d"), since.strftime(TIME))
+        text = status_text(discord.utils.escape_markdown(user.display_name), xp=xp_by_member(entries).get(user.id, 0),
+                           voice_minutes=row["minutes"] if row else 0, ops=row["ops"] if row else 0,
+                           recent_minutes=recent.get(user.id, 0), last=last_contribution(entries, user.id), now=now)
+        await interaction.response.send_message(text, ephemeral=True)
+
+    @bank.command(name="setup", description="Admins: set the bank channel, make the bank's roles and pin the board.")
+    @app_commands.describe(channel="The bank channel (let the Bank Access role see it)")
+    async def setup_bank(self, interaction: discord.Interaction, channel: discord.TextChannel) -> None:
+        perms = getattr(interaction.user, "guild_permissions", None)
+        if not (await self.bot.is_owner(interaction.user) or (perms is not None and perms.manage_guild)):
+            await interaction.response.send_message("Only the owner and admins can set up the Org Bank.", ephemeral=True)
+            return
+        await interaction.response.defer(ephemeral=True)
+        guild = interaction.guild
+        await self.bot.db.set_bank_channel(guild.id, channel.id)
+        made = []
+        for name in (ACCESS_ROLE, CONTRIBUTOR_ROLE, BANKER_ROLE):
+            try:
+                made.append((await self.roles.get(guild, name)).mention)
+            except discord.HTTPException as exc:
+                await interaction.followup.send(f"Couldn't make the {name} role (the bot needs Manage Roles): {exc}",
+                                                ephemeral=True)
+                return
+        await self.refresh_board(guild, force=True)
+        await interaction.followup.send(
+            f"The Org Bank is in {channel.mention}, with its board pinned there. Roles: {', '.join(made)}.\n"
+            f"Next: in {channel.mention}'s permissions, let **{ACCESS_ROLE}** (and staff) view it and hide it from "
+            f"@everyone, and give **{BANKER_ROLE}** to whoever keeps the books. Bank Access is handed out within "
+            f"{SYNC_MINUTES} minutes.", ephemeral=True, allowed_mentions=NO_PINGS)
+        await self.sync_guild(guild, _now())
+
+    # -- the half-hourly check ----------------------------------------------------
+
+    @tasks.loop(minutes=SYNC_MINUTES)
+    async def sync(self) -> None:
+        try:
+            now = _now()
+            for settings in await self.bot.db.bank_guilds():
+                guild = self.bot.get_guild(settings["guild_id"])
+                if guild is not None:
+                    await self.sync_guild(guild, now)
+        except Exception:
+            logger.exception("Org Bank check failed")
+
+    @sync.before_loop
+    async def before_sync(self) -> None:
+        await self.bot.wait_until_ready()
+
+    async def sync_guild(self, guild: discord.Guild, now: datetime) -> None:
+        entries = await self.entries(guild.id)
+        await self.sync_roles(guild, entries, now)
+        await self.refresh_board(guild, entries)  # the bankers may have changed
+        await self._weekly(guild, entries, now)
+
+    async def sync_roles(self, guild: discord.Guild, entries: list[Entry], now: datetime) -> None:
+        """Bank Access and Contributor for everyone, from the ledger and voice ranks; a DM to whoever
+        loses Bank Access."""
+        try:
+            access_role = await self.roles.get(guild, ACCESS_ROLE)
+            contributor_role = await self.roles.get(guild, CONTRIBUTOR_ROLE)
+        except discord.HTTPException as exc:
+            if not self._roles_warned:
+                logger.warning("Can't make the Org Bank roles (needs Manage Roles): %s", exc)
+                self._roles_warned = True
+            return
+        givers = contributors(entries, now)
+        voice = {row["user_id"]: row for row in await self.bot.db.get_voice_members(guild.id)}
+        since = now - timedelta(days=ACTIVE_DAYS)
+        recent = await self.bot.db.recent_activity_minutes(guild.id, since.strftime("%Y-%m-%d"), since.strftime(TIME))
+        before = await self.bot.db.bank_access_states(guild.id)
+        states = {}
+        for member in guild.members:
+            if member.bot:
+                continue
+            row = voice.get(member.id)
+            contributor = member.id in givers
+            access = has_access(unlocked(row["minutes"] if row else 0, row["ops"] if row else 0),
+                                recent.get(member.id, 0), contributor)
+            states[member.id] = access
+            await self._set_role(member, access_role, access)
+            await self._set_role(member, contributor_role, contributor)
+            if before.get(member.id) and not access:
+                await send_dm(self.bot, member.id, PAUSED_DM, label=f"Org Bank access paused for {member.id}")
+        await self.bot.db.set_bank_access_states(guild.id, states)
+
+    async def _set_role(self, member: discord.Member, role, wanted: bool) -> None:
+        has = any(r.id == role.id for r in member.roles)
+        try:
+            if wanted and not has:
+                await member.add_roles(role, reason="Org Bank")
+            elif has and not wanted:
+                await member.remove_roles(role, reason="Org Bank")
+        except discord.HTTPException as exc:
+            logger.warning("Couldn't set the %s role for member %s: %s", role.name, member.id, exc)
+
+    async def _weekly(self, guild: discord.Guild, entries: list[Entry], now: datetime) -> None:
+        if now.weekday() != 0 or now.hour < WEEKLY_HOUR_UTC or not entries:
+            return
+        if await self.bot.db.claim_bank_weekly(guild.id, now.strftime("%G-W%V")):
+            await self._post(guild, weekly_text(entries, now))
+
+
+async def setup(bot: commands.Bot) -> None:
+    await bot.add_cog(Bank(bot))

@@ -1,7 +1,18 @@
 # Patch Notes
 
 What changed for players, newest first. Each entry bumps the minor version by one (2.0 is
-the oldest entry below); the next new entry is 2.96.
+the oldest entry below); the next new entry is 2.97.
+
+---
+
+## 2.96 - 2026-12-14 - The Org Bank
+
+**New**
+- The Star Tech Dynamics **Org Bank** has its own channel. A pinned board at the top shows the balance, who the bankers are, the top 5 contributors and the latest deposits, and it updates itself whenever the books change.
+- Bankers log every donation (aUEC, or items given an aUEC value, with what they were), every gold run or other op that pays in (with its crew and lead), every purchase and every hand-out. Each one is posted in the bank channel, so everyone with access can see where the money comes from and goes.
+- **Bank XP:** donations earn more the bigger they are, but slowly (100k aUEC is 10 XP, 1M is 32, 10M is 100), and flying a run that pays in is 50 XP (100 for the lead), so showing up counts about as much as being rich.
+- **Bank Access:** unlocked once you've spent 5 hours in voice with others or flown an op, and kept while you're active in voice or ops in the last 30 days. Go quiet and it pauses (the bot DMs you); hop back in voice and it returns. Donating or flying a paying run makes you a **Contributor** for 60 days, which always includes access.
+- `/bank me` shows your Bank XP and where you stand, and `/bank ledger` opens the books for everyone with Bank Access. Every Monday the week's ledger is posted in the bank channel.
 
 ---
 

@@ -56,6 +56,7 @@ INITIAL_COGS = (
     "bot.cogs.event_cards",
     "bot.cogs.server_analytics",
     "bot.cogs.new_members",
+    "bot.cogs.bank",
 )
 
 

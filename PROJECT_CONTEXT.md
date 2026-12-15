@@ -5796,6 +5796,31 @@ they're in sync).
        now on) keeps it to the ops before. Nothing earned before is taken away.
      - **Not covered:** an Ops session (3+ in the Ops category, no card) still credits whoever is
        there - there's no card to sign up on. Ops have been held in Star Citizen 1, so it's rare.
+170. **The Org Bank** (2026-12-14; the owner's concept from 2026-10-31, then: owner, mods and a
+     banker log deposits; the square-root XP; items donated with a value and a description on the
+     ledger; ledger + access roles first; staff make the channel; mid-build, "a permanent graphic
+     ... showing the bank balance and recent deposits", "the top 3-5 contributors" and "who the
+     bankers are").
+     - **Rules** (bot/uex/bank.py): Bank XP `round(sqrt(aUEC / 1000))` a deposit (items at their
+       given value), 50 each run crew member, 100 its lead. Balance: aUEC on hand (deposits
+       without items + runs - spends); items apart, at their value. Hand-outs move no money.
+       Unlocked: 300 lifetime voice minutes or 1 op; Bank Access: unlocked and 10+ minutes of voice
+       or op time in 30 days, or a Contributor (a deposit or a run in 60 days).
+     - **Ledger** (`bank_entries`, `bank_crew`): never deleted; `/bank void` strikes an entry out
+       with a reason, and it stops counting. Logging: the owner, Administrator, Moderate Members,
+       or the bot's Banker role. Each entry is posted in the bank channel with no pings.
+     - **The board:** a layout message (gold accent) posted and pinned by `/bank setup`, edited in
+       place when its text changes (each entry, and the half-hourly check for banker changes):
+       balance, items, bankers (the server owner, then Banker holders), top 5 by lifetime Bank XP,
+       the latest 8 deposits and runs. Deleted, it's posted again.
+     - **Roles** (`ManagedRoles`, no permissions): Bank Access, Contributor, Banker. Every 30
+       minutes from voice ranks' data (`voice_members` minutes and ops; `voice_daily` and
+       `voice_op_attendance` for the last 30 days). `bank_access` remembers who had access, so
+       losing it is DMed once; the first check DMs nobody.
+     - **Weekly:** Mondays from 17:00 UTC, once a week (`bank_settings.weekly_key`), only once
+       there's a ledger.
+     - **Not built yet** (the concept's second version): gear requests for Contributors, Bank XP
+       ranks with roles.
 
 ## Where to look for what
 
