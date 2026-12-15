@@ -1,7 +1,14 @@
 # Patch Notes
 
 What changed for players, newest first. Each entry bumps the minor version by one (2.0 is
-the oldest entry below); the next new entry is 2.97.
+the oldest entry below); the next new entry is 2.98.
+
+---
+
+## 2.97 - 2026-12-14 - The Org Bank board gets a picture
+
+**Changed**
+- The pinned Org Bank board is now a picture: the balance in big gold figures with a line of how it's grown over the last 30 days, a podium of profile pictures for the top 3 contributors (gold, silver and bronze) with 4th and 5th beside it, and the latest deposits, each with the depositor's picture. The bankers are listed under it.
 
 ---
 

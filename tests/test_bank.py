@@ -89,6 +89,33 @@ def test_the_board_shows_balance_bankers_top_contributors_and_latest_deposits():
     assert "Banker: <@302720985168347136>" in empty and "None yet." in empty
 
 
+def test_the_board_picture_draws_with_or_without_profile_pictures():
+    import io
+
+    from PIL import Image
+
+    from bot.uex.bank_board import BoardData, Deposit, Person, render
+    face = io.BytesIO()
+    Image.new("RGB", (64, 64), (200, 30, 30)).save(face, format="PNG")
+    full = BoardData(balance=14_250_000, items=650_000, history=[0, 5_000_000, 14_250_000],
+                     top=[Person(i, f"Pilot {i} 🚀" * (3 if i == 5 else 1), 500 - i) for i in range(1, 6)],
+                     recent=[Deposit(1, "Pilot 1", "12 SCU Quantainium (quality 800)", 650_000, True),
+                             Deposit(None, "Former member", "gold run (4 crew)", 4_800_000, False)])
+    for data, pictures in ((full, {1: face.getvalue(), 2: b"not a picture"}),
+                           (BoardData(balance=0, items=0, history=[], top=[], recent=[]), {})):
+        image = Image.open(io.BytesIO(render(data, pictures)))
+        assert image.format == "PNG" and image.width == 1200
+    assert Image.open(io.BytesIO(render(full, {}))).height > 800, "room for the deposits"
+
+
+def test_the_balance_over_the_last_month():
+    from bot.uex.bank import balance_history
+    entries = [_e(1, DEPOSIT, 1_000, days_ago=40, member_id=1), _e(2, DEPOSIT, 500, days_ago=10, member_id=1),
+               _e(3, SPEND, 300, days_ago=2, note="x")]
+    history = balance_history(entries, NOW)
+    assert len(history) == 31 and history[0] == 1_000 and history[-1] == 1_200 and history[25] == 1_500
+
+
 def test_bank_me_says_where_you_stand():
     locked = status_text("Nova", xp=0, voice_minutes=100, ops=0, recent_minutes=100, last=None, now=NOW)
     assert "🔒 Bank Access unlocks after 5h in voice with others (3h 20m to go) or one op." in locked
@@ -130,8 +157,9 @@ class FakeChannel:
         self.id, self.mention = channel_id, f"<#{channel_id}>"
         self.sent, self.edits, self.pinned = [], [], []
 
-    async def send(self, content=None, *, view=None, allowed_mentions=None):
-        message = NS(id=500 + len(self.sent), content=content, view=view, allowed_mentions=allowed_mentions)
+    async def send(self, content=None, *, view=None, files=(), allowed_mentions=None):
+        message = NS(id=500 + len(self.sent), content=content, view=view, allowed_mentions=allowed_mentions,
+                     files=[f.fp.read() for f in files])
 
         async def pin(reason=None):
             self.pinned.append(message.id)
@@ -141,14 +169,15 @@ class FakeChannel:
         return message
 
     def get_partial_message(self, message_id):
-        async def edit(*, view=None, allowed_mentions=None):
-            self.edits.append((message_id, view, allowed_mentions))
+        async def edit(*, view=None, attachments=(), allowed_mentions=None):
+            self.edits.append((message_id, view, allowed_mentions, [f.fp.read() for f in attachments]))
         return NS(edit=edit)
 
 
 class FakeGuild:
     def __init__(self, channel):
         self.id, self.owner_id, self.channel = GUILD_ID, OWNER_ID, channel
+        self.name, self.icon = "Star Tech Dynamics", None
         self.roles, self._members = [], {}
 
     @property
@@ -255,8 +284,11 @@ def test_each_entry_is_posted_and_the_pinned_board_is_edited_in_place(tmp_path):
     assert all((m.allowed_mentions.users, m.allowed_mentions.roles, m.allowed_mentions.everyone) == (False,) * 3
                for m in channel.sent), "names, never pings"
     assert len(channel.edits) == 5 and {e[0] for e in channel.edits} == {board.id}, "edited, never posted again"
-    last = channel.edits[-1][1].children[0].children[0].content
-    assert "**Balance: 2,500,000 aUEC**" in last and "🥇 <@2> · 100 Bank XP" in last
+    _, view, _, pictures = channel.edits[-1]
+    gallery, caption = view.children[0].children
+    assert gallery.items[0].media.url == "attachment://org-bank.png" and pictures[0].startswith(b"\x89PNG")
+    assert caption.content.startswith(f"**Banker:** <@{OWNER_ID}>"), "the picture, then who the bankers are"
+    assert board.files and board.files[0].startswith(b"\x89PNG")
     assert replies[-1] == "There's no entry #1 that isn't already voided."
     assert replies[0] == "Logged `#1` 💰 Donation from <@1> · 1,000,000 aUEC\nBalance: **1,000,000 aUEC**"
 

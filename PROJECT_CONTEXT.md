@@ -5821,6 +5821,19 @@ they're in sync).
        there's a ledger.
      - **Not built yet** (the concept's second version): gear requests for Contributors, Bank XP
        ranks with roles.
+171. **The Org Bank board as a picture** (2026-12-14; the owner: show "discord profile picture" on
+     the top 5, then "more graphical and less text based", and picked the drawn image over text
+     with thumbnails).
+     - `bot/uex/bank_board.py` draws a 1200px PNG with Pillow (DejaVu fonts from matplotlib's
+       data, so nothing new on the Pi): header with the server icon, the balance and a 30-day
+       balance line (`balance_history`), a podium for the top 3 with gold/silver/bronze rings and
+       4th/5th under it, the latest 5 deposits with each depositor's picture (`depositor`: the
+       donor, or a run's lead). Emoji and symbols are dropped from names (`clean`); a missing or
+       unreadable picture is a coloured initial. About 0.7s on the PC, run in a thread.
+     - The board message is a MediaGallery of `attachment://org-bank.png` with the bankers under
+       it (`board_caption`); each edit replaces the attachment. Redrawn only when what it shows
+       changes - the data, the bankers, or a profile picture's URL. Pictures are cached by URL (at
+       most 200). If drawing fails, the old text board (`board_text`) stands in.
 
 ## Where to look for what
 
