@@ -5834,6 +5834,20 @@ they're in sync).
        it (`board_caption`); each edit replaces the attachment. Redrawn only when what it shows
        changes - the data, the bankers, or a profile picture's URL. Pictures are cached by URL (at
        most 200). If drawing fails, the old text board (`board_text`) stands in.
+172. **The Org Bank board stays at the bottom** (2026-12-14; the owner: "always be on the bottom of
+     the chat so its always visible regardless of if its pinned", then "maybe move it to the
+     bottom every 7 messages or so").
+     - `refresh_board(move=True)` posts the board again at the bottom and deletes the old one,
+       unless `channel.last_message_id` is already the board. `posted_under=True`: the caller just
+       posted under it (a logged or voided entry), so it moves even before the gateway's copy of
+       the new message has updated that cache. One lock per server, so two moves never race.
+     - `on_message` in the bank channel (channel ids cached from `bank_settings`) counts messages
+       under the board; at MOVE_EVERY (7) it moves after MOVE_QUIET (20) seconds of quiet, each new
+       message restarting the wait. The count restarts with each new board.
+     - The drawn picture is kept with what it showed (`_drawn`), so a move re-uploads it without
+       drawing it again. The half-hourly check only edits in place.
+     - Never pinned any more: Discord's "pinned a message" notice would land under the board.
+       Setup's 403 on the pin (no Pin Messages in the channel) is moot.
 
 ## Where to look for what
 

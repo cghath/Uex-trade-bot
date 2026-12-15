@@ -534,6 +534,8 @@ date - no open item, nothing to record here.
       post). See PROJECT_CONTEXT.md entry 170
 - [ ] The Org Bank board drawn as a picture (`bot/uex/bank_board.py`, Pillow). See PROJECT_CONTEXT.md
       entry 171
+- [ ] The Org Bank board kept at the bottom (`refresh_board(move=)`, `on_message`, every 7 messages).
+      See PROJECT_CONTEXT.md entry 172
 - [ ] PR #158 - Fixes from the 2026-11-04 audit: system messages aren't posts (`INTRO_TYPES` in
       analytics and welcome-back), the event roles parser reads a trailing count first. Worth
       porting where aiv2 has welcome-back or event cards. See PROJECT_CONTEXT.md entry 159

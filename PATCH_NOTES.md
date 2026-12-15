@@ -1,7 +1,14 @@
 # Patch Notes
 
 What changed for players, newest first. Each entry bumps the minor version by one (2.0 is
-the oldest entry below); the next new entry is 2.98.
+the oldest entry below); the next new entry is 2.99.
+
+---
+
+## 2.98 - 2026-12-14 - The Org Bank board stays at the bottom
+
+**Changed**
+- The Org Bank board now stays at the bottom of the bank channel, where you'll see it. Every time something's logged, the board moves under the new entry. After 7 other messages have piled up under it, it moves back to the bottom once the chat has been quiet for 20 seconds. It's no longer pinned.
 
 ---
 

@@ -5,8 +5,13 @@ it) and makes the bot's roles: Bank Access, Contributor and Banker - no permissi
 one grants nothing by itself. Give Banker to whoever keeps the books.
 
 Logging is for the owner, moderators (Moderate Members) and Bankers: /bank deposit, run, spend,
-handout and void. Each entry is posted in the bank channel, and the pinned board at the top of it
-- the balance, the bankers, the top contributors and the latest deposits - is edited to match.
+handout and void. Each entry is posted in the bank channel, and the board - the balance, the
+bankers, the top contributors and the latest deposits - is posted again under it.
+
+The board stays near the bottom: once MOVE_EVERY messages have been posted under it, and the
+channel has been quiet MOVE_QUIET seconds, it's posted again at the bottom and the old one
+deleted (a logged entry moves it at once). It's never pinned: Discord's "pinned a message" notice
+would land under it.
 /bank ledger shows the books to anyone with Bank Access; /bank me is anyone's own standing.
 
 Every SYNC_MINUTES the roles are put right from voice ranks' data and the ledger. Losing Bank
@@ -38,6 +43,8 @@ from bot.uex.bank import (
 logger = logging.getLogger("uexbot.bank")
 
 SYNC_MINUTES = 30
+MOVE_EVERY = 7                # messages under the board before it moves back to the bottom
+MOVE_QUIET = 20               # seconds of quiet first, so it doesn't land mid-conversation
 WEEKLY_HOUR_UTC = 17          # Mondays from noon Eastern (17:00 UTC in winter, 1 PM in summer)
 BOARD_COLOUR = discord.Colour(0xC9A227)
 MAX_AMOUNT = 1_000_000_000_000
@@ -86,11 +93,18 @@ class Bank(commands.Cog):
         self._roles_warned = False
         self._board: dict[int, str] = {}  # guild id -> what the board last showed
         self._pictures: dict[str, bytes | None] = {}  # profile picture url -> its bytes
+        self._drawn: dict[int, tuple[str, bytes | None]] = {}  # guild id -> (what it showed, its picture)
+        self._locks: dict[int, asyncio.Lock] = {}
+        self._bank_channels: dict[int, int] | None = None  # guild id -> bank channel id, read once
+        self._waiting: dict[int, asyncio.Task] = {}  # guild id -> the board's move down, once quiet
+        self._under: dict[int, int] = {}  # guild id -> messages posted under the board
         if start_loop:
             self.sync.start()
 
     def cog_unload(self) -> None:
         self.sync.cancel()
+        for task in self._waiting.values():
+            task.cancel()
 
     # -- who may do what --------------------------------------------------------
 
@@ -128,55 +142,104 @@ class Bank(commands.Cog):
             return None
         return guild.get_channel(settings["channel_id"]) or self.bot.get_channel(settings["channel_id"])
 
-    async def _post(self, guild: discord.Guild, text: str) -> None:
+    async def _post(self, guild: discord.Guild, text: str) -> bool:
         channel = self._channel(guild, await self.bot.db.get_bank_settings(guild.id))
         if channel is None:
-            return
+            return False
         try:
             await channel.send(text, allowed_mentions=NO_PINGS)
+            return True
         except discord.HTTPException as exc:
             logger.warning("Couldn't post to the Org Bank channel: %s", exc)
+            return False
 
-    async def refresh_board(self, guild: discord.Guild, entries: list[Entry] | None = None, *, force: bool = False) -> None:
-        """Edit the pinned board to match the ledger (posted and pinned when there's none yet)."""
-        settings = await self.bot.db.get_bank_settings(guild.id)
-        channel = self._channel(guild, settings)
-        if channel is None:
-            return
-        entries = await self.entries(guild.id) if entries is None else entries
-        bankers = await self._bankers(guild)
-        data, assets = self._board_data(guild, entries)
-        icon = guild.icon.with_size(128).with_static_format("png") if getattr(guild, "icon", None) else None
-        key = repr((data, bankers, sorted((uid, str(a.url)) for uid, a in assets.items()), str(icon.url) if icon else None))
-        if not force and self._board.get(guild.id) == key and settings["board_message_id"]:
-            return
-        png = await self._draw(data, assets, icon)
-        view = board_view(board_caption(bankers) if png else board_text(entries, bankers), picture=png is not None)
-        files = [discord.File(io.BytesIO(png), filename=BOARD_FILE)] if png else []
-        if settings["board_message_id"]:
+    async def refresh_board(self, guild: discord.Guild, entries: list[Entry] | None = None, *, force: bool = False,
+                            move: bool = False, posted_under: bool = False) -> None:
+        """Bring the board up to date with the ledger: edited in place, or with `move` posted again
+        at the bottom of the channel (the old one deleted) unless it's already the last message -
+        `posted_under`: the caller has just posted under it, whatever the channel's cache says yet."""
+        lock = self._locks.setdefault(guild.id, asyncio.Lock())
+        async with lock:
+            settings = await self.bot.db.get_bank_settings(guild.id)
+            channel = self._channel(guild, settings)
+            if channel is None:
+                return
+            old = settings["board_message_id"]
+            entries = await self.entries(guild.id) if entries is None else entries
+            bankers = await self._bankers(guild)
+            data, assets = self._board_data(guild, entries)
+            icon = guild.icon.with_size(128).with_static_format("png") if getattr(guild, "icon", None) else None
+            key = repr((data, bankers, sorted((uid, str(a.url)) for uid, a in assets.items()),
+                        str(icon.url) if icon else None))
+            at_bottom = not posted_under and old is not None and getattr(channel, "last_message_id", None) == old
+            current = self._board.get(guild.id) == key
+            if old and current and not force and (not move or at_bottom):
+                return
+            move = move and not at_bottom
+            drawn_key, png = self._drawn.get(guild.id, (None, None))
+            if drawn_key != key or png is None:
+                png = await self._draw(data, assets, icon)
+                self._drawn[guild.id] = (key, png)
+            view = board_view(board_caption(bankers) if png else board_text(entries, bankers), picture=png is not None)
+
+            def files() -> list[discord.File]:  # a file can only be read once
+                return [discord.File(io.BytesIO(png), filename=BOARD_FILE)] if png else []
+
+            if old and not move:
+                try:
+                    await channel.get_partial_message(old).edit(view=view, attachments=files(), allowed_mentions=NO_PINGS)
+                    self._board[guild.id] = key
+                    return
+                except discord.NotFound:
+                    old = None  # deleted: post a new one
+                except discord.HTTPException as exc:
+                    logger.warning("Couldn't update the Org Bank board: %s", exc)
+                    return
             try:
-                await channel.get_partial_message(settings["board_message_id"]).edit(
-                    view=view, attachments=files, allowed_mentions=NO_PINGS)
-                self._board[guild.id] = key
-                return
-            except discord.NotFound:
-                pass  # deleted: post a new one
+                message = await channel.send(view=view, files=files(), allowed_mentions=NO_PINGS)
             except discord.HTTPException as exc:
-                logger.warning("Couldn't update the Org Bank board: %s", exc)
+                logger.warning("Couldn't post the Org Bank board: %s", exc)
                 return
-        if files:  # a file can only be read once
-            files = [discord.File(io.BytesIO(png), filename=BOARD_FILE)]
-        try:
-            message = await channel.send(view=view, files=files, allowed_mentions=NO_PINGS)
-        except discord.HTTPException as exc:
-            logger.warning("Couldn't post the Org Bank board: %s", exc)
+            await self.bot.db.set_bank_board(guild.id, message.id)
+            self._board[guild.id] = key
+            self._under[guild.id] = 0
+            if old:
+                try:
+                    await channel.get_partial_message(old).delete()
+                except discord.NotFound:
+                    pass
+                except discord.HTTPException as exc:
+                    logger.warning("Couldn't delete the Org Bank board it replaced: %s", exc)
+
+    async def _bank_channel_id(self, guild_id: int) -> int | None:
+        if self._bank_channels is None:
+            self._bank_channels = {row["guild_id"]: row["channel_id"] for row in await self.bot.db.bank_guilds()}
+        return self._bank_channels.get(guild_id)
+
+    @commands.Cog.listener()
+    async def on_message(self, message: discord.Message) -> None:
+        """Count what's posted under the board; MOVE_EVERY of them, and it moves back down once quiet."""
+        guild = message.guild
+        if guild is None or message.channel.id != await self._bank_channel_id(guild.id):
             return
-        await self.bot.db.set_bank_board(guild.id, message.id)
-        self._board[guild.id] = key
+        self._under[guild.id] = self._under.get(guild.id, 0) + 1
+        if self._under[guild.id] < MOVE_EVERY:
+            return
+        waiting = self._waiting.pop(guild.id, None)
+        if waiting is not None:
+            waiting.cancel()
+        self._waiting[guild.id] = asyncio.create_task(self._move_down_when_quiet(guild))
+
+    async def _move_down_when_quiet(self, guild: discord.Guild) -> None:
         try:
-            await message.pin(reason="The Org Bank board")
-        except discord.HTTPException as exc:
-            logger.warning("Couldn't pin the Org Bank board (needs Pin Messages there): %s", exc)
+            await asyncio.sleep(MOVE_QUIET)
+        except asyncio.CancelledError:
+            return
+        self._waiting.pop(guild.id, None)
+        try:
+            await self.refresh_board(guild, move=True)
+        except Exception:
+            logger.exception("Moving the Org Bank board down failed")
 
     def _board_data(self, guild: discord.Guild, entries: list[Entry]) -> tuple[BoardData, dict[int, object]]:
         """What the picture shows, and the profile picture of each person in it (by user id)."""
@@ -234,8 +297,8 @@ class Bank(commands.Cog):
         cash, _ = balance(entries)
         await interaction.response.send_message(f"Logged {line}\nBalance: **{aUEC(cash)}**", ephemeral=True,
                                                 allowed_mentions=NO_PINGS)
-        await self._post(guild, line)
-        await self.refresh_board(guild, entries)
+        posted = await self._post(guild, line)
+        await self.refresh_board(guild, entries, move=True, posted_under=posted)
 
     # -- commands ---------------------------------------------------------------
 
@@ -288,8 +351,8 @@ class Bank(commands.Cog):
         entries = await self.entries(guild.id)
         line = entry_line(next(e for e in entries if e.id == entry))
         await interaction.response.send_message(f"Voided: {line}", ephemeral=True, allowed_mentions=NO_PINGS)
-        await self._post(guild, line)
-        await self.refresh_board(guild, entries)
+        posted = await self._post(guild, line)
+        await self.refresh_board(guild, entries, move=True, posted_under=posted)
 
     @bank.command(name="ledger", description="The Org Bank's books: the balance and the latest entries.")
     async def ledger(self, interaction: discord.Interaction) -> None:
@@ -313,7 +376,7 @@ class Bank(commands.Cog):
                            recent_minutes=recent.get(user.id, 0), last=last_contribution(entries, user.id), now=now)
         await interaction.response.send_message(text, ephemeral=True)
 
-    @bank.command(name="setup", description="Admins: set the bank channel, make the bank's roles and pin the board.")
+    @bank.command(name="setup", description="Admins: set the bank channel, make the bank's roles and post the board.")
     @app_commands.describe(channel="The bank channel (let the Bank Access role see it)")
     async def setup_bank(self, interaction: discord.Interaction, channel: discord.TextChannel) -> None:
         perms = getattr(interaction.user, "guild_permissions", None)
@@ -323,6 +386,8 @@ class Bank(commands.Cog):
         await interaction.response.defer(ephemeral=True)
         guild = interaction.guild
         await self.bot.db.set_bank_channel(guild.id, channel.id)
+        if self._bank_channels is not None:
+            self._bank_channels[guild.id] = channel.id
         made = []
         for name in (ACCESS_ROLE, CONTRIBUTOR_ROLE, BANKER_ROLE):
             try:
@@ -333,7 +398,7 @@ class Bank(commands.Cog):
                 return
         await self.refresh_board(guild, force=True)
         await interaction.followup.send(
-            f"The Org Bank is in {channel.mention}, with its board pinned there. Roles: {', '.join(made)}.\n"
+            f"The Org Bank is in {channel.mention}, with its board kept at the bottom. Roles: {', '.join(made)}.\n"
             f"Next: in {channel.mention}'s permissions, let **{ACCESS_ROLE}** (and staff) view it and hide it from "
             f"@everyone, and give **{BANKER_ROLE}** to whoever keeps the books. Bank Access is handed out within "
             f"{SYNC_MINUTES} minutes.", ephemeral=True, allowed_mentions=NO_PINGS)

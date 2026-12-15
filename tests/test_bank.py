@@ -2,8 +2,9 @@
 
 Guarantees under test: Bank XP grows with the square root of a deposit and is flat for a run (more
 for its lead); the balance counts aUEC on hand, donated items apart, and never a voided entry;
-only the owner, moderators and Bankers can log; each entry is posted and the pinned board (the
-balance, the bankers, the top contributors, the latest deposits) is edited in place, never pinged;
+only the owner, moderators and Bankers can log; each entry is posted with the board (the balance,
+the bankers, the top contributors, the latest deposits) moved under it, never pinged, never pinned,
+and 7 messages under the board move it back down;
 Bank Access needs unlocking (5h of voice or an op) and recent activity, or a recent contribution;
 losing it is told by DM once; the weekly ledger is posted once a week.
 """
@@ -155,23 +156,26 @@ class FakeMember:
 class FakeChannel:
     def __init__(self, channel_id=77):
         self.id, self.mention = channel_id, f"<#{channel_id}>"
-        self.sent, self.edits, self.pinned = [], [], []
+        self.sent, self.edits, self.deleted = [], [], set()
+        self.last_message_id = None
 
     async def send(self, content=None, *, view=None, files=(), allowed_mentions=None):
         message = NS(id=500 + len(self.sent), content=content, view=view, allowed_mentions=allowed_mentions,
                      files=[f.fp.read() for f in files])
-
-        async def pin(reason=None):
-            self.pinned.append(message.id)
-
-        message.pin = pin
         self.sent.append(message)
+        self.last_message_id = message.id
         return message
+
+    def live(self):
+        return [m for m in self.sent if m.id not in self.deleted]
 
     def get_partial_message(self, message_id):
         async def edit(*, view=None, attachments=(), allowed_mentions=None):
             self.edits.append((message_id, view, allowed_mentions, [f.fp.read() for f in attachments]))
-        return NS(edit=edit)
+
+        async def delete():
+            self.deleted.add(message_id)
+        return NS(edit=edit, delete=delete)
 
 
 class FakeGuild:
@@ -258,7 +262,7 @@ def test_only_the_owner_moderators_and_bankers_can_log(tmp_path):
     assert all(tries[uid].startswith("Logged `#") for uid in (2, 3, OWNER_ID))
 
 
-def test_each_entry_is_posted_and_the_pinned_board_is_edited_in_place(tmp_path):
+def test_each_entry_is_posted_with_the_board_moved_under_it(tmp_path):
     async def run():
         cog, db, guild, channel, owner, _ = await _make(tmp_path)
         board = channel.sent[0]
@@ -273,24 +277,55 @@ def test_each_entry_is_posted_and_the_pinned_board_is_edited_in_place(tmp_path):
         return board, channel, me.replies, await db.get_bank_settings(GUILD_ID)
 
     board, channel, replies, settings = asyncio.run(run())
-    assert channel.pinned == [board.id] and settings["board_message_id"] == board.id
-    assert [m.content for m in channel.sent[1:]] == [
+    live = channel.live()
+    assert [m.content for m in live] == [
         "`#1` 💰 Donation from <@1> · 1,000,000 aUEC",
         "`#2` 📦 Donation from <@1>: 8 SCU Quantainium (q900) · valued 200,000 aUEC",
         "`#3` 🪙 Gold run · +3,000,000 aUEC · led by <@2> · crew <@1>",
         "`#4` 🛒 Spent 500,000 aUEC: Rifle mats",
         "~~`#1` 💰 Donation from <@1> · 1,000,000 aUEC~~ · voided: logged twice",
-    ]
+        None,
+    ], "one board, at the bottom; the old ones deleted"
+    assert board.id in channel.deleted and settings["board_message_id"] == live[-1].id
     assert all((m.allowed_mentions.users, m.allowed_mentions.roles, m.allowed_mentions.everyone) == (False,) * 3
                for m in channel.sent), "names, never pings"
-    assert len(channel.edits) == 5 and {e[0] for e in channel.edits} == {board.id}, "edited, never posted again"
-    _, view, _, pictures = channel.edits[-1]
-    gallery, caption = view.children[0].children
-    assert gallery.items[0].media.url == "attachment://org-bank.png" and pictures[0].startswith(b"\x89PNG")
+    gallery, caption = live[-1].view.children[0].children
+    assert gallery.items[0].media.url == "attachment://org-bank.png" and live[-1].files[0].startswith(b"\x89PNG")
     assert caption.content.startswith(f"**Banker:** <@{OWNER_ID}>"), "the picture, then who the bankers are"
     assert board.files and board.files[0].startswith(b"\x89PNG")
     assert replies[-1] == "There's no entry #1 that isn't already voided."
     assert replies[0] == "Logged `#1` 💰 Donation from <@1> · 1,000,000 aUEC\nBalance: **1,000,000 aUEC**"
+
+
+def test_seven_messages_under_the_board_move_it_back_down_once_the_channel_is_quiet(tmp_path, monkeypatch):
+    import bot.cogs.bank as bank_cog
+    monkeypatch.setattr(bank_cog, "MOVE_QUIET", 0.01)
+
+    async def run():
+        cog, db, guild, channel, owner, _ = await _make(tmp_path)
+        board = channel.sent[0].id
+        elsewhere = NS(id=99)
+
+        async def chat(count, where=channel):
+            for _ in range(count):
+                message = await channel.send("hi") if where is channel else NS(id=1)
+                await cog.on_message(NS(guild=guild, channel=where, id=message.id))
+            await asyncio.sleep(0.05)
+
+        await chat(6)
+        after_six = (await db.get_bank_settings(GUILD_ID))["board_message_id"]
+        await chat(5, where=elsewhere)
+        after_elsewhere = (await db.get_bank_settings(GUILD_ID))["board_message_id"]
+        await chat(1)
+        moved, bottom = (await db.get_bank_settings(GUILD_ID))["board_message_id"], channel.live()[-1].id
+        await chat(6)
+        return board, after_six, after_elsewhere, moved, bottom, channel, (
+            await db.get_bank_settings(GUILD_ID))["board_message_id"]
+
+    board, after_six, after_elsewhere, moved, bottom, channel, later = asyncio.run(run())
+    assert after_six == after_elsewhere == board, "6 under it, and other channels' messages, don't move it"
+    assert moved != board and bottom == moved and board in channel.deleted
+    assert later == moved, "the count starts again under the new one"
 
 
 def test_roles_follow_activity_and_contributions_and_losing_access_is_told_once(tmp_path):
