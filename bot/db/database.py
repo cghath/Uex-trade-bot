@@ -867,6 +867,46 @@ CREATE TABLE IF NOT EXISTS voice_op_attendance (
     PRIMARY KEY (op_id, user_id)
 );
 
+-- The Org Bank (bot/cogs/bank.py, entry 170). bank_settings: its channel and the pinned board's
+-- message. bank_entries: the ledger, never deleted - a mistake is voided. amount is aUEC, or for
+-- items (a deposit or hand-out with `items`) the value given them. bank_crew: who flew a run that
+-- paid in, and who led it. bank_access: whether each member had Bank Access at the last check, so
+-- losing it is told once.
+CREATE TABLE IF NOT EXISTS bank_settings (
+    guild_id INTEGER PRIMARY KEY,
+    channel_id INTEGER,
+    board_message_id INTEGER,
+    weekly_key TEXT
+);
+CREATE TABLE IF NOT EXISTS bank_entries (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    guild_id INTEGER NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('deposit', 'run', 'spend', 'handout')),
+    at TEXT NOT NULL,
+    logged_by INTEGER NOT NULL,
+    member_id INTEGER,
+    amount INTEGER NOT NULL DEFAULT 0,
+    items TEXT,
+    run_kind TEXT,
+    note TEXT,
+    voided_at TEXT,
+    voided_by INTEGER,
+    void_reason TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_bank_entries_guild ON bank_entries (guild_id, at);
+CREATE TABLE IF NOT EXISTS bank_crew (
+    entry_id INTEGER NOT NULL,
+    user_id INTEGER NOT NULL,
+    lead INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (entry_id, user_id)
+);
+CREATE TABLE IF NOT EXISTS bank_access (
+    guild_id INTEGER NOT NULL,
+    user_id INTEGER NOT NULL,
+    access INTEGER NOT NULL,
+    PRIMARY KEY (guild_id, user_id)
+);
+
 -- Welcome back (bot/cogs/welcome_back.py): when each member was last seen posting or joining
 -- voice - only the time, never what they said. activity_seed_state marks the one-time read of
 -- the last 30 days of chat as done; until then a member with no row isn't known to be away.
@@ -5322,6 +5362,111 @@ class Database:
                 credited.append((user_id, total["xp"] - xp, total["xp"]))
             await db.commit()
         return credited
+
+    # -- the Org Bank -------------------------------------------------------------
+
+    async def get_bank_settings(self, guild_id: int) -> dict[str, Any] | None:
+        async with self.connect() as db:
+            row = await (await db.execute("SELECT * FROM bank_settings WHERE guild_id = ?", (guild_id,))).fetchone()
+        return dict(row) if row else None
+
+    async def bank_guilds(self) -> list[dict[str, Any]]:
+        """Every server whose Org Bank has a channel."""
+        async with self.connect() as db:
+            rows = await (await db.execute("SELECT * FROM bank_settings WHERE channel_id IS NOT NULL")).fetchall()
+        return [dict(row) for row in rows]
+
+    async def set_bank_channel(self, guild_id: int, channel_id: int) -> None:
+        """A new channel forgets the old board (it's posted again there)."""
+        async with self.connect() as db:
+            await db.execute(
+                """INSERT INTO bank_settings (guild_id, channel_id) VALUES (?, ?)
+                   ON CONFLICT(guild_id) DO UPDATE SET channel_id = excluded.channel_id, board_message_id = NULL""",
+                (guild_id, channel_id))
+            await db.commit()
+
+    async def set_bank_board(self, guild_id: int, message_id: int | None) -> None:
+        async with self.connect() as db:
+            await db.execute("UPDATE bank_settings SET board_message_id = ? WHERE guild_id = ?", (message_id, guild_id))
+            await db.commit()
+
+    async def claim_bank_weekly(self, guild_id: int, key: str) -> bool:
+        """True once per `key` (the week): the caller posts that week's ledger."""
+        async with self.connect() as db:
+            cursor = await db.execute(
+                "UPDATE bank_settings SET weekly_key = ? WHERE guild_id = ? AND (weekly_key IS NULL OR weekly_key != ?)",
+                (key, guild_id, key))
+            await db.commit()
+        return cursor.rowcount > 0
+
+    async def add_bank_entry(self, guild_id: int, kind: str, *, at: str, logged_by: int, amount: int,
+                             member_id: int | None = None, items: str | None = None, run_kind: str | None = None,
+                             note: str | None = None, crew: dict[int, bool] | None = None) -> int:
+        """One ledger entry (and a run's crew: user_id -> led it), in one transaction. Its id."""
+        async with self.connect() as db:
+            cursor = await db.execute(
+                """INSERT INTO bank_entries (guild_id, kind, at, logged_by, member_id, amount, items, run_kind, note)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (guild_id, kind, at, logged_by, member_id, amount, items, run_kind, note))
+            entry_id = cursor.lastrowid
+            await db.executemany("INSERT INTO bank_crew (entry_id, user_id, lead) VALUES (?, ?, ?)",
+                                 [(entry_id, uid, int(lead)) for uid, lead in (crew or {}).items()])
+            await db.commit()
+        return entry_id
+
+    async def bank_entries(self, guild_id: int) -> list[dict[str, Any]]:
+        """The whole ledger, oldest first; each entry's `crew` is user_id -> led it."""
+        async with self.connect() as db:
+            rows = [dict(r) for r in await (await db.execute(
+                "SELECT * FROM bank_entries WHERE guild_id = ? ORDER BY at, id", (guild_id,))).fetchall()]
+            crew = await (await db.execute(
+                """SELECT c.entry_id, c.user_id, c.lead FROM bank_crew c JOIN bank_entries e ON e.id = c.entry_id
+                   WHERE e.guild_id = ? ORDER BY c.lead DESC, c.rowid""", (guild_id,))).fetchall()
+        by_entry: dict[int, dict[int, bool]] = {}
+        for row in crew:
+            by_entry.setdefault(row["entry_id"], {})[row["user_id"]] = bool(row["lead"])
+        for row in rows:
+            row["crew"] = by_entry.get(row["id"], {})
+        return rows
+
+    async def void_bank_entry(self, guild_id: int, entry_id: int, *, at: str, by: int, reason: str) -> bool:
+        """Void an entry once; False when there's no such entry or it's already void."""
+        async with self.connect() as db:
+            cursor = await db.execute(
+                """UPDATE bank_entries SET voided_at = ?, voided_by = ?, void_reason = ?
+                   WHERE guild_id = ? AND id = ? AND voided_at IS NULL""", (at, by, reason, guild_id, entry_id))
+            await db.commit()
+        return cursor.rowcount > 0
+
+    async def bank_access_states(self, guild_id: int) -> dict[int, bool]:
+        async with self.connect() as db:
+            rows = await (await db.execute("SELECT user_id, access FROM bank_access WHERE guild_id = ?",
+                                           (guild_id,))).fetchall()
+        return {row["user_id"]: bool(row["access"]) for row in rows}
+
+    async def set_bank_access_states(self, guild_id: int, states: dict[int, bool]) -> None:
+        async with self.connect() as db:
+            await db.executemany(
+                """INSERT INTO bank_access (guild_id, user_id, access) VALUES (?, ?, ?)
+                   ON CONFLICT(guild_id, user_id) DO UPDATE SET access = excluded.access""",
+                [(guild_id, uid, int(access)) for uid, access in states.items()])
+            await db.commit()
+
+    async def recent_activity_minutes(self, guild_id: int, since_day: str, since_time: str) -> dict[int, int]:
+        """Each member's minutes since then: voice with others (from `since_day`, 'YYYY-MM-DD') plus
+        op time at ops that ended from `since_time` on."""
+        totals: dict[int, int] = {}
+        async with self.connect() as db:
+            for row in await (await db.execute(
+                    """SELECT user_id, SUM(minutes) AS minutes FROM voice_daily WHERE guild_id = ? AND day >= ?
+                       GROUP BY user_id""", (guild_id, since_day))).fetchall():
+                totals[row["user_id"]] = totals.get(row["user_id"], 0) + row["minutes"]
+            for row in await (await db.execute(
+                    """SELECT a.user_id, SUM(a.minutes) AS minutes FROM voice_op_attendance a
+                       JOIN voice_ops o ON o.id = a.op_id WHERE o.guild_id = ? AND o.ended_at >= ?
+                       GROUP BY a.user_id""", (guild_id, since_time))).fetchall():
+                totals[row["user_id"]] = totals.get(row["user_id"], 0) + row["minutes"]
+        return totals
 
     async def claim_voice_rank(self, guild_id: int, user_id: int, index: int, *, ops: bool = False) -> bool:
         """Record `index` as this person's announced rank (or op rank) if it's higher than the one
