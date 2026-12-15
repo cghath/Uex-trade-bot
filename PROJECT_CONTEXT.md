@@ -5848,6 +5848,20 @@ they're in sync).
        drawing it again. The half-hourly check only edits in place.
      - Never pinned any more: Discord's "pinned a message" notice would land under the board.
        Setup's 403 on the pin (no Pin Messages in the channel) is moot.
+173. **Org Bank: adjustments, what you've put in, and a leaderboard** (2026-12-14; the owner: "is
+     there a way for me to adjust just the balance", then /bank me "should also have monetary amount
+     you deposited", and "a top 20 bank leaderboard that displays to everyone when activated").
+     - **`/bank adjust`** (bankers): `amount` (signed) or `set_to` (the balance it should be - the
+       difference is logged), and a reason. A new entry kind `adjust`: counts in the balance (and
+       its 30-day line and the week's post), no Bank XP, not a deposit on the board, voidable.
+       `bank_entries.kind`'s CHECK gained 'adjust': `_migrate_bank_entries_adjust` rebuilds a table
+       made before, keeping its rows and ids, once (it reads the stored CREATE TABLE).
+     - **`/bank me`** adds `giving()`: aUEC donated, items donated (their value), runs flown or led
+       and what they brought in. Voided entries never count.
+     - **`/bank leaderboard`** (`by`: Bank XP, or most donated - aUEC plus items): the top 20,
+       posted in the channel (not ephemeral) as a gold-accent layout message, names as mentions with
+       no pings. For Bank Access holders and bankers, like `/bank ledger`. Posted in the bank
+       channel, it counts toward moving the board down.
 
 ## Where to look for what
 

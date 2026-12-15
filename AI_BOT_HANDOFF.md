@@ -536,6 +536,8 @@ date - no open item, nothing to record here.
       entry 171
 - [ ] The Org Bank board kept at the bottom (`refresh_board(move=)`, `on_message`, every 7 messages).
       See PROJECT_CONTEXT.md entry 172
+- [ ] Org Bank `/bank adjust` (entry kind `adjust`, CHECK rebuild), `/bank me` giving, `/bank leaderboard`
+      (top 20, public). See PROJECT_CONTEXT.md entry 173
 - [ ] PR #158 - Fixes from the 2026-11-04 audit: system messages aren't posts (`INTRO_TYPES` in
       analytics and welcome-back), the event roles parser reads a trailing count first. Worth
       porting where aiv2 has welcome-back or event cards. See PROJECT_CONTEXT.md entry 159

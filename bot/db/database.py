@@ -881,7 +881,7 @@ CREATE TABLE IF NOT EXISTS bank_settings (
 CREATE TABLE IF NOT EXISTS bank_entries (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     guild_id INTEGER NOT NULL,
-    kind TEXT NOT NULL CHECK (kind IN ('deposit', 'run', 'spend', 'handout')),
+    kind TEXT NOT NULL CHECK (kind IN ('deposit', 'run', 'spend', 'handout', 'adjust')),
     at TEXT NOT NULL,
     logged_by INTEGER NOT NULL,
     member_id INTEGER,
@@ -1270,6 +1270,7 @@ class Database:
                 "CREATE INDEX IF NOT EXISTS idx_liquidity_scores_id_item ON liquidity_scores (id_item)"
             )
             await self._migrate_pricing_strategy_check(db)
+            await self._migrate_bank_entries_adjust(db)
             await self._migrate_negotiation_message_seen_scope(db)
             await self._migrate_ship_parts_entries_port_name(db)
             await self._migrate_ship_preference_into_trading_preferences(db)
@@ -1288,6 +1289,39 @@ class Database:
                    WHERE action_kind = 'abandon'"""
             )
             await db.commit()
+
+    async def _migrate_bank_entries_adjust(self, db: aiosqlite.Connection) -> None:
+        """bank_entries.kind gained 'adjust' (entry 173). SQLite can't change a CHECK, so a table
+        made before is rebuilt with its rows - once: the stored CREATE TABLE says whether it's due."""
+        row = await (await db.execute(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'bank_entries'")).fetchone()
+        if row is None or "'adjust'" in row[0]:
+            return
+        await db.execute("ALTER TABLE bank_entries RENAME TO bank_entries_pre_adjust")
+        await db.execute(
+            """CREATE TABLE bank_entries (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                guild_id INTEGER NOT NULL,
+                kind TEXT NOT NULL CHECK (kind IN ('deposit', 'run', 'spend', 'handout', 'adjust')),
+                at TEXT NOT NULL,
+                logged_by INTEGER NOT NULL,
+                member_id INTEGER,
+                amount INTEGER NOT NULL DEFAULT 0,
+                items TEXT,
+                run_kind TEXT,
+                note TEXT,
+                voided_at TEXT,
+                voided_by INTEGER,
+                void_reason TEXT
+            )""")
+        await db.execute(
+            """INSERT INTO bank_entries (id, guild_id, kind, at, logged_by, member_id, amount, items, run_kind, note,
+                                       voided_at, voided_by, void_reason)
+               SELECT id, guild_id, kind, at, logged_by, member_id, amount, items, run_kind, note,
+                      voided_at, voided_by, void_reason FROM bank_entries_pre_adjust""")
+        await db.execute("DROP TABLE bank_entries_pre_adjust")
+        await db.execute("CREATE INDEX IF NOT EXISTS idx_bank_entries_guild ON bank_entries (guild_id, at)")
+        await db.commit()
 
     async def _migrate_pricing_strategy_check(self, db: aiosqlite.Connection) -> None:
         """SQLite has no ALTER TABLE for CHECK constraints - adding 'custom' to
