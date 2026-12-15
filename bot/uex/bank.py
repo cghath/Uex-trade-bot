@@ -29,7 +29,7 @@ ACTIVE_MINUTES = 10
 CONTRIBUTOR_DAYS = 60
 RUN_XP = 50
 LEAD_XP = 100
-BOARD_DEPOSITS = 8      # deposits on the pinned board
+BOARD_DEPOSITS = 8      # deposits on the text board
 BOARD_TOP = 5           # top contributors on it, by Bank XP
 BOARD_DEPOSITS_DRAWN = 5  # deposits in the board's picture
 CREW_SHOWN = 6          # crew named on a run's line; the rest are counted
@@ -204,7 +204,7 @@ def board_caption(bankers: list[int]) -> str:
 
 
 def board_text(entries: list[Entry], bankers: list[int]) -> str:
-    """The pinned board: the balance, who the bankers are, the top contributors and the latest
+    """The board as text: the balance, who the bankers are, the top contributors and the latest
     money in. It changes only when one of those does, so it's edited only then."""
     cash, items = balance(entries)
     lines = ["## 🏦 Star Tech Dynamics Org Bank", f"**Balance: {aUEC(cash)}**"]
