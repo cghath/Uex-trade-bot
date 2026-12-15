@@ -147,11 +147,24 @@ def test_the_leaderboard_is_the_top_20_by_xp_or_by_donations():
     entries.append(_e(30, RUN, 100, run_kind="gold", crew={99: True}))       # 100 XP, nothing donated
     by_xp = leaderboard_text(entries).splitlines()
     assert by_xp[0] == "## 🏆 Org Bank leaderboard · top 20 by Bank XP" and len(by_xp) == 22
-    assert by_xp[1] == "🥇 <@99> · 100 XP · 1 run" and by_xp[2].startswith("🥈 <@25> · 79 XP · 6,250,000 aUEC donated")
+    assert by_xp[1] == "🥇 <@99> · **Bank Runner** · 100 XP · 1 run"
+    assert by_xp[2].startswith("🥈 <@25> · **Bank Runner** · 79 XP · 6,250,000 aUEC donated")
     assert by_xp[4].startswith("` 4` <@23>")
     by_given = leaderboard_text(entries, "given").splitlines()
     assert by_given[1].startswith("🥇 <@25>") and "<@99>" not in "\n".join(by_given), "a run isn't a donation"
     assert "Nobody yet" in leaderboard_text([])
+
+
+def test_bank_ranks_and_the_xp_to_the_next():
+    from bot.uex.bank import bank_rank, rank_line
+    assert [bank_rank(x) for x in (0, 49, 50, 250, 749, 750, 2_000, 5_000, 99_999)] == [
+        None, None, "Bank Runner", "Treasury Crew", "Treasury Crew", "Vault Keeper", "Quartermaster", "Financier",
+        "Financier"]
+    assert rank_line(20) == "🏅 No bank rank yet · 30 XP to Bank Runner"
+    assert rank_line(300) == "🏅 **Treasury Crew** · 450 XP to Vault Keeper"
+    assert rank_line(6_000) == "🏅 **Financier** · the top bank rank"
+    me = status_text("Nova", xp=300, voice_minutes=0, ops=0, recent_minutes=0, last=None, now=NOW)
+    assert me.splitlines()[1] == "🏅 **Treasury Crew** · 450 XP to Vault Keeper"
 
 
 def test_bank_me_says_where_you_stand():
@@ -488,6 +501,36 @@ def test_a_ledger_made_before_adjustments_is_rebuilt_with_its_entries(tmp_path):
 
     new, rows = asyncio.run(run())
     assert rows == [(1, "deposit", 500), (2, "adjust", -5)] and new == 2
+
+
+def test_a_bank_rank_gets_its_role_and_is_announced_once_and_a_void_lowers_it_quietly(tmp_path):
+    from bot.cogs.bank import RANK_UP_CHANNEL_ID
+
+    async def run():
+        cog, db, guild, channel, owner, _ = await _make(tmp_path)
+        shouts = []
+
+        async def shout(content=None, **kwargs):
+            shouts.append(content)
+
+        rank_ups = NS(id=RANK_UP_CHANNEL_ID, send=shout)
+        cog.bot.get_channel = lambda cid: rank_ups if cid == RANK_UP_CHANNEL_ID else None
+        flyer = guild.add(FakeMember(1))
+        me = FakeInteraction(guild, owner)
+        for _ in range(4):
+            await Bank.run.callback(cog, me, "gold", 1_000_000, flyer, None, None)   # 4 x 100 XP: Treasury Crew
+        held = sorted(r.name for r in flyer.roles if r.name in ("Bank Runner", "Treasury Crew"))
+        await Bank.void.callback(cog, me, 4, "double logged")
+        await Bank.void.callback(cog, me, 3, "double logged")                         # 200 XP: Bank Runner
+        await cog.sync_guild(guild, NOW)
+        await Bank.run.callback(cog, me, "gold", 1_000_000, flyer, None, None)       # 300 again: no new shout
+        return shouts, held, sorted(r.name for r in flyer.roles), [r.name for r in flyer.roles]
+
+    shouts, held, after, final = asyncio.run(run())
+    assert shouts == ["🏦 <@1> is now a **Bank Runner** of the Star Tech Dynamics Org Bank! (100 Bank XP)",
+                      "🏦 <@1> is now a **Treasury Crew** of the Star Tech Dynamics Org Bank! (300 Bank XP)"]
+    assert held == ["Treasury Crew"], "one bank rank role at a time"
+    assert "Treasury Crew" in final and "Bank Runner" not in final
 
 
 def test_entries_keep_their_crew_and_time(tmp_path):

@@ -38,6 +38,10 @@ LEDGER_LINES = 15       # entries /bank ledger shows
 ACCESS_ROLE, CONTRIBUTOR_ROLE, BANKER_ROLE = "Bank Access", "Contributor", "Banker"
 DEPOSIT, RUN, SPEND, HANDOUT, ADJUST = "deposit", "run", "spend", "handout", "adjust"
 LEADERBOARD_SIZE = 20
+
+# Bank ranks, from lifetime Bank XP (entry 174): permanent, a role each, a shout-out on the way up.
+BANK_RANKS = (("Bank Runner", 50), ("Treasury Crew", 250), ("Vault Keeper", 750), ("Quartermaster", 2_000),
+              ("Financier", 5_000))
 RUN_KINDS = {"gold": "🪙 Gold run", "mining": "⛏️ Mining op", "salvage": "♻️ Salvage op",
              "trading": "📦 Trading run", "bounty": "🎯 Bounty op", "sale": "💱 Sale"}
 TIME = "%Y-%m-%d %H:%M:%S"
@@ -146,6 +150,34 @@ def unlocked(voice_minutes: int, ops: int) -> bool:
 
 def has_access(is_unlocked: bool, recent_minutes: int, contributor: bool) -> bool:
     return contributor or (is_unlocked and recent_minutes >= ACTIVE_MINUTES)
+
+
+def bank_rank_index(xp: int) -> int:
+    """The highest bank rank `xp` has reached, -1 for none yet."""
+    reached = -1
+    for index, (_, needed) in enumerate(BANK_RANKS):
+        if xp >= needed:
+            reached = index
+    return reached
+
+
+def bank_rank(xp: int) -> str | None:
+    index = bank_rank_index(xp)
+    return BANK_RANKS[index][0] if index >= 0 else None
+
+
+def rank_line(xp: int) -> str:
+    """Your bank rank and the XP to the next one."""
+    index = bank_rank_index(xp)
+    if index == len(BANK_RANKS) - 1:
+        return f"🏅 **{BANK_RANKS[index][0]}** · the top bank rank"
+    name, needed = BANK_RANKS[index + 1]
+    now = f"**{BANK_RANKS[index][0]}**" if index >= 0 else "No bank rank yet"
+    return f"🏅 {now} · {needed - xp:,} XP to {name}"
+
+
+def bank_rank_up_text(mention: str, rank: str, xp: int) -> str:
+    return f"🏦 {mention} is now a **{rank}** of the Star Tech Dynamics Org Bank! ({xp:,} Bank XP)"
 
 
 def parse_crew(text: str | None) -> list[int]:
@@ -297,7 +329,7 @@ def status_text(name: str, *, xp: int, voice_minutes: int, ops: int, recent_minu
     contributor = last is not None and last >= now - timedelta(days=CONTRIBUTOR_DAYS)
     access = has_access(is_unlocked, recent_minutes, contributor)
     given = given or Giving()
-    lines = [f"🏦 **{name}** · {xp:,} Bank XP"]
+    lines = [f"🏦 **{name}** · {xp:,} Bank XP", rank_line(xp)]
     donated = f"💰 Donated: {aUEC(given.donated)}"
     if given.items:
         donated += f" + items valued {aUEC(given.items)} ({aUEC(given.donated + given.items)} in all)"
@@ -338,7 +370,8 @@ def leaderboard_text(entries: list[Entry], by: str = "xp", size: int = LEADERBOA
     for place, uid in enumerate(order, start=1):
         g = given.get(uid, Giving())
         mark = medals[place - 1] if place <= 3 else f"`{place:>2}`"
-        parts = [f"{xp.get(uid, 0):,} XP"]
+        rank = bank_rank(xp.get(uid, 0))
+        parts = ([f"**{rank}**"] if rank else []) + [f"{xp.get(uid, 0):,} XP"]
         if donated(uid):
             parts.append(f"{aUEC(donated(uid))} donated")
         if g.runs:

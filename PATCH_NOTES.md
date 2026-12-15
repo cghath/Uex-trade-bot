@@ -1,7 +1,15 @@
 # Patch Notes
 
 What changed for players, newest first. Each entry bumps the minor version by one (2.0 is
-the oldest entry below); the next new entry is 2.100.
+the oldest entry below); the next new entry is 2.101.
+
+---
+
+## 2.100 - 2026-12-15 - Bank ranks
+
+**New**
+- Bank XP now earns permanent **bank ranks**, each with its own role: **Bank Runner** (50 Bank XP), **Treasury Crew** (250), **Vault Keeper** (750), **Quartermaster** (2,000) and **Financier** (5,000). Reaching a new one gets a shout-out in the bot channel.
+- `/bank me` shows your bank rank and how much Bank XP you need for the next one, and the leaderboard and the bank board show everyone's rank.
 
 ---
 

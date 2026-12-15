@@ -29,12 +29,13 @@ import discord
 from discord import app_commands
 from discord.ext import commands, tasks
 
-from bot.delivery import send_dm
+from bot.cogs.anniversaries import ANNIVERSARY_CHANNEL_ID
+from bot.delivery import owner_only_mentions, send_dm, send_to_channel
 from bot.discord_ui import BotLayoutView
 from bot.managed_roles import ManagedRoles
 from bot.uex.bank_board import BoardData, Deposit, Person, render
 from bot.uex.bank import (
-    ACCESS_ROLE, ACTIVE_DAYS, ADJUST, BANKER_ROLE, CONTRIBUTOR_ROLE, DEPOSIT, HANDOUT, PAUSED_DM, RUN, RUN_KINDS, SPEND,
+    ACCESS_ROLE, ACTIVE_DAYS, ADJUST, BANK_RANKS, bank_rank, bank_rank_index, bank_rank_up_text, BANKER_ROLE, CONTRIBUTOR_ROLE, DEPOSIT, HANDOUT, PAUSED_DM, RUN, RUN_KINDS, SPEND,
     BOARD_DEPOSITS_DRAWN, TIME, Entry, aUEC, giving, leaderboard_text, balance, balance_history, board_caption, board_text, deposit_what,
     depositor, latest_deposits, top_contributors, contributors, entry_line, has_access, last_contribution, ledger_text,
     parse_crew, status_text, unlocked, weekly_text, xp_by_member,
@@ -49,6 +50,7 @@ WEEKLY_HOUR_UTC = 17          # Mondays from noon Eastern (17:00 UTC in winter, 
 BOARD_COLOUR = discord.Colour(0xC9A227)
 MAX_AMOUNT = 1_000_000_000_000
 NO_PINGS = discord.AllowedMentions.none()
+RANK_UP_CHANNEL_ID = ANNIVERSARY_CHANNEL_ID  # #stdynamics-bot, where voice rank-ups go too
 NOT_A_BANKER = "Only the owner, moderators and Bankers can log to the Org Bank."
 
 
@@ -251,7 +253,7 @@ class Bank(commands.Cog):
                 people[user_id] = user
             return getattr(user, "display_name", None) or getattr(user, "name", None) or "Former member"
 
-        top = [Person(uid, name(uid), xp) for uid, xp in top_contributors(entries)]
+        top = [Person(uid, name(uid), xp, bank_rank(xp)) for uid, xp in top_contributors(entries)]
         recent = []
         for entry in latest_deposits(entries, BOARD_DEPOSITS_DRAWN):
             uid = depositor(entry)
@@ -299,6 +301,7 @@ class Bank(commands.Cog):
                                                 allowed_mentions=NO_PINGS)
         posted = await self._post(guild, line)
         await self.refresh_board(guild, entries, move=True, posted_under=posted)
+        await self.bank_ranks(guild, entries)
 
     # -- commands ---------------------------------------------------------------
 
@@ -384,6 +387,7 @@ class Bank(commands.Cog):
         await interaction.response.send_message(f"Voided: {line}", ephemeral=True, allowed_mentions=NO_PINGS)
         posted = await self._post(guild, line)
         await self.refresh_board(guild, entries, move=True, posted_under=posted)
+        await self.bank_ranks(guild, entries)
 
     @bank.command(name="ledger", description="The Org Bank's books: the balance and the latest entries.")
     async def ledger(self, interaction: discord.Interaction) -> None:
@@ -456,8 +460,32 @@ class Bank(commands.Cog):
     async def sync_guild(self, guild: discord.Guild, now: datetime) -> None:
         entries = await self.entries(guild.id)
         await self.sync_roles(guild, entries, now)
+        await self.bank_ranks(guild, entries)
         await self.refresh_board(guild, entries)  # the bankers may have changed
         await self._weekly(guild, entries, now)
+
+    async def bank_ranks(self, guild: discord.Guild, entries: list[Entry]) -> None:
+        """Everyone's bank rank role from their Bank XP; a rank reached for the first time is
+        announced in the bot channel, once. A voided entry can lower a rank: the role follows,
+        quietly."""
+        try:
+            roles = [await self.roles.get(guild, name) for name, _ in BANK_RANKS]
+        except discord.HTTPException as exc:
+            if not self._roles_warned:
+                logger.warning("Can't make the bank rank roles (needs Manage Roles): %s", exc)
+                self._roles_warned = True
+            roles = []
+        xp = xp_by_member(entries)
+        for member in guild.members:
+            if member.bot:
+                continue
+            index = bank_rank_index(xp.get(member.id, 0))
+            for i, role in enumerate(roles):
+                await self._set_role(member, role, i == index)
+            if index >= 0 and await self.bot.db.claim_bank_rank(guild.id, member.id, index):
+                await send_to_channel(self.bot, RANK_UP_CHANNEL_ID,
+                                      bank_rank_up_text(member.mention, BANK_RANKS[index][0], xp[member.id]),
+                                      label=f"bank rank-up for {member.id}", allowed_mentions=owner_only_mentions(member.id))
 
     async def sync_roles(self, guild: discord.Guild, entries: list[Entry], now: datetime) -> None:
         """Bank Access and Contributor for everyone, from the ledger and voice ranks; a DM to whoever

@@ -30,6 +30,7 @@ class Person:
     user_id: int
     name: str
     xp: int = 0
+    rank: str | None = None
 
 
 @dataclass
@@ -186,11 +187,13 @@ def render(data: BoardData, pictures: dict[int, bytes | None], icon: bytes | Non
         draw.rounded_rectangle((cx - 62, top, cx + 62, base), radius=8,
                                fill=(36, 49, 74) if place == 1 else PANEL)
         draw.text((cx, top + block / 2), str(place), font=font(34 if place == 1 else 28, bold=True), fill=ring, anchor="mm")
-        draw.text((cx, top - 22), f"{person.xp:,} XP", font=font(19), fill=MUTED, anchor="mm")
+        draw.text((cx, top - 20), fit(draw, person.rank or "", font(17, bold=True), 150), font=font(17, bold=True),
+                  fill=GOLD_DIM, anchor="mm")
+        draw.text((cx, top - 44), f"{person.xp:,} XP", font=font(19), fill=MUTED, anchor="mm")
         face = font(24 if place == 1 else 21, bold=True)
-        draw.text((cx, top - 50), fit(draw, person.name, face, 150), font=face,
+        draw.text((cx, top - 72), fit(draw, person.name, face, 150), font=face,
                   fill=GOLD if place == 1 else TEXT, anchor="mm")
-        _avatar(canvas, (cx, int(top - 76 - size / 2)), size, pictures.get(person.user_id), person.user_id,
+        _avatar(canvas, (cx, int(top - 98 - size / 2)), size, pictures.get(person.user_id), person.user_id,
                 person.name, ring=ring, ring_width=6)
         draw = ImageDraw.Draw(canvas)
     for index, person in enumerate(data.top[3:5]):
@@ -198,9 +201,13 @@ def render(data: BoardData, pictures: dict[int, bytes | None], icon: bytes | Non
         _avatar(canvas, (x + 22, 602), 44, pictures.get(person.user_id), person.user_id, person.name)
         draw = ImageDraw.Draw(canvas)
         draw.text((x + 54, 602), f"{index + 4}", font=font(22, bold=True), fill=MUTED, anchor="lm")
-        draw.text((x + 78, 591), fit(draw, person.name, font(21, bold=True), 175), font=font(21, bold=True), fill=TEXT,
-                  anchor="lm")
-        draw.text((x + 78, 616), f"{person.xp:,} XP", font=font(17), fill=MUTED, anchor="lm")
+        top_line = 582 if person.rank else 591
+        draw.text((x + 78, top_line), fit(draw, person.name, font(21, bold=True), 175), font=font(21, bold=True),
+                  fill=TEXT, anchor="lm")
+        draw.text((x + 78, top_line + 23), f"{person.xp:,} XP", font=font(16), fill=MUTED, anchor="lm")
+        if person.rank:
+            draw.text((x + 78, top_line + 43), fit(draw, person.rank, font(15, bold=True), 175), font=font(15, bold=True),
+                      fill=GOLD_DIM, anchor="lm")
 
     # latest deposits
     if rows:

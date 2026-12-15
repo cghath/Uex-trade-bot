@@ -5862,6 +5862,17 @@ they're in sync).
        posted in the channel (not ephemeral) as a gold-accent layout message, names as mentions with
        no pings. For Bank Access holders and bankers, like `/bank ledger`. Posted in the bank
        channel, it counts toward moving the board down.
+174. **Bank ranks** (2026-12-15; the owner: "did we make bank ranks ?", kept the proposed names and
+     numbers, and "it should show how much xp to the next rank").
+     - `BANK_RANKS`: Bank Runner 50, Treasury Crew 250, Vault Keeper 750, Quartermaster 2,000,
+       Financier 5,000 lifetime Bank XP (a run is 50, leading one 100, 1M aUEC donated 32).
+     - `Bank.bank_ranks` (after each logged or voided entry, and in the half-hourly check): one
+       role per rank via `ManagedRoles`, each member holding only their current one; a rank reached
+       for the first time is announced in #stdynamics-bot (`RANK_UP_CHANNEL_ID`, as voice
+       rank-ups), once - `bank_ranks` keeps the highest announced (`claim_bank_rank`). A void can
+       lower a rank: the role follows, quietly, and climbing back isn't announced again.
+     - `rank_line`: "🏅 **Treasury Crew** · 450 XP to Vault Keeper" on `/bank me`; the leaderboard
+       puts each rank before the XP; the board's picture has it under each top-5 name.
 
 ## Where to look for what
 
