@@ -34,7 +34,8 @@ from bot.discord_ui import LAYOUT_TEXT_LIMIT, BotLayoutView
 from bot.managed_roles import ManagedRoles
 from bot.uex.new_members import (
     DRIFTING, EMPTY, FILTERS, LEFT, MAX_DAYS, NEEDS_HELLO, NEW_MEMBER_DAYS, NEW_MEMBER_ROLE, PAGE_SIZE, SETTLING, NewMember,
-    breakdown_text, flag, is_new, member_picks, onboarding_status, member_text, members_csv, summary_text, week_key, weekly_text,
+    breakdown_text, flag, is_new, member_picks, onboarding_status, member_text, members_csv, roster_csv, summary_text,
+    week_key, weekly_text,
 )
 from bot.uex.server_analytics import EASTERN, MEMBER_REFERRAL, TIME_FORMAT, UTC, source_of
 
@@ -356,6 +357,26 @@ class NewMembers(commands.Cog):
             return True
         perms = getattr(interaction.user, "guild_permissions", None)
         return interaction.guild_id == guild.id and bool(perms and perms.moderate_members)
+
+    @app_commands.command(name="member-export",
+                          description="Owner: every member's username, display name and server nickname, as a CSV file.")
+    @app_commands.describe(include_bots="Include bots too (default: no)")
+    @app_commands.default_permissions(administrator=True)  # hidden from members; the owner check is below
+    @app_commands.guild_only()
+    async def member_export(self, interaction: discord.Interaction, include_bots: bool = False) -> None:
+        if not await self.bot.is_owner(interaction.user):
+            await interaction.response.send_message("The member export is for the bot's owner.", ephemeral=True)
+            return
+        guild = self._guild()
+        if guild is None or interaction.guild_id != guild.id:
+            await interaction.response.send_message("Run it in Star Tech Dynamics.", ephemeral=True)
+            return
+        members = [m for m in guild.members if include_bots or not m.bot]
+        stamp = self.now().astimezone(EASTERN).date().isoformat()
+        file = discord.File(io.BytesIO(roster_csv(members).encode("utf-8-sig")), filename=f"members-{stamp}.csv")
+        await interaction.response.send_message(
+            f"{len(members)} {'members and bots' if include_bots else 'members'} of Star Tech Dynamics: username, "
+            "display name, server nickname, join date and roles.", file=file, ephemeral=True)
 
     @app_commands.command(name="new-members",
                           description="Moderators: members who joined lately, whether they've said hello, and who reached out.")

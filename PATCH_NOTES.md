@@ -1,7 +1,14 @@
 # Patch Notes
 
 What changed for players, newest first. Each entry bumps the minor version by one (2.0 is
-the oldest entry below); the next new entry is 2.101.
+the oldest entry below); the next new entry is 2.102.
+
+---
+
+## 2.101 - 2026-12-16 - Member export
+
+**New**
+- For the owner: `/member-export` sends a spreadsheet (CSV) of every member, listing username, display name, server nickname, the name the server shows, join date and roles. Bots are left out unless you ask for them.
 
 ---
 
