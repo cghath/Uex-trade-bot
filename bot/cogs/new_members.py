@@ -360,10 +360,12 @@ class NewMembers(commands.Cog):
 
     @app_commands.command(name="member-export",
                           description="Owner: every member's username, display name and server nickname, as a CSV file.")
-    @app_commands.describe(include_bots="Include bots too (default: no)")
+    @app_commands.describe(include_bots="Include bots too (default: no)",
+                           names_only="Just usernames, display names and nicknames - no ids, join dates or roles")
     @app_commands.default_permissions(administrator=True)  # hidden from members; the owner check is below
     @app_commands.guild_only()
-    async def member_export(self, interaction: discord.Interaction, include_bots: bool = False) -> None:
+    async def member_export(self, interaction: discord.Interaction, include_bots: bool = False,
+                            names_only: bool = False) -> None:
         if not await self.bot.is_owner(interaction.user):
             await interaction.response.send_message("The member export is for the bot's owner.", ephemeral=True)
             return
@@ -373,10 +375,13 @@ class NewMembers(commands.Cog):
             return
         members = [m for m in guild.members if include_bots or not m.bot]
         stamp = self.now().astimezone(EASTERN).date().isoformat()
-        file = discord.File(io.BytesIO(roster_csv(members).encode("utf-8-sig")), filename=f"members-{stamp}.csv")
+        name = f"member-names-{stamp}.csv" if names_only else f"members-{stamp}.csv"
+        file = discord.File(io.BytesIO(roster_csv(members, names_only).encode("utf-8-sig")), filename=name)
+        what = ("username, display name and server nickname" if names_only
+                else "username, display name, server nickname, join date and roles")
         await interaction.response.send_message(
-            f"{len(members)} {'members and bots' if include_bots else 'members'} of Star Tech Dynamics: username, "
-            "display name, server nickname, join date and roles.", file=file, ephemeral=True)
+            f"{len(members)} {'members and bots' if include_bots else 'members'} of Star Tech Dynamics: {what}.",
+            file=file, ephemeral=True)
 
     @app_commands.command(name="new-members",
                           description="Moderators: members who joined lately, whether they've said hello, and who reached out.")

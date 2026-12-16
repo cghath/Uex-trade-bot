@@ -1,7 +1,14 @@
 # Patch Notes
 
 What changed for players, newest first. Each entry bumps the minor version by one (2.0 is
-the oldest entry below); the next new entry is 2.102.
+the oldest entry below); the next new entry is 2.103.
+
+---
+
+## 2.102 - 2026-12-16 - Member export: names only
+
+**New**
+- `/member-export` has a `names_only` option. It gives just each member's username, display name and server nickname, with no IDs, join dates or roles.
 
 ---
 

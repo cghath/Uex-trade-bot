@@ -5881,6 +5881,10 @@ they're in sync).
      (blank when none), shown_as, user_id, joined_date (Eastern), roles (highest first, no
      @everyone); sorted by the name shown; every cell through `csv_cell`, so a name starting with
      = + - @ can't run as a formula. `include_bots` adds the bots. In /intro's hidden list.
+176. **`/member-export names_only`** (2026-12-16; the owner: "an option for just discord names and
+     nicknames"). `roster_csv(names_only=True)`: the first three columns only (`NAMES_COLUMNS`:
+     username, global_display_name, server_nickname), same order and formula-safe cells, as
+     `member-names-YYYY-MM-DD.csv`. Combines with `include_bots`.
 
 ## Where to look for what
 

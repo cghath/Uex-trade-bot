@@ -369,9 +369,14 @@ def test_the_member_export_lists_everyones_names_for_the_owner_only(tmp_path):
         await cog.member_export.callback(cog, interaction(owner), False)
         await cog.member_export.callback(cog, interaction(owner), True)
         await cog.member_export.callback(cog, interaction(FakeMember(77, NOW, name="Mod", moderator=True)), False)
+        await cog.member_export.callback(cog, interaction(owner), False, True)
         return sent
 
-    (plain, plain_kw), (with_bots, bots_kw), (refused, refused_kw) = asyncio.run(run())
+    (plain, plain_kw), (with_bots, bots_kw), (refused, refused_kw), (names, names_kw) = asyncio.run(run())
+    assert names_kw["file"].filename == "member-names-2026-11-09.csv"
+    assert names_kw["file"].fp.read().decode("utf-8-sig").splitlines() == [
+        "username,global_display_name,server_nickname", "zed_pilot,Zed,'=Captain Zed", "amy99,,"]
+    assert names[0] == "2 members of Star Tech Dynamics: username, display name and server nickname."
     name = plain_kw["file"].filename
     rows = plain_kw["file"].fp.read().decode("utf-8-sig").splitlines()
     assert name == "members-2026-11-09.csv" and plain_kw["ephemeral"]
