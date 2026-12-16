@@ -88,7 +88,7 @@ def test_without_manage_roles_the_anniversary_still_goes_out_without_claiming_th
 
 def test_a_busy_database_never_stops_the_anniversary_or_the_role_check(tmp_path):
     async def run():
-        members = [_member(1, JOINED), _member(2, datetime.now(UTC) - timedelta(days=400))]
+        members = [_member(1, JOINED), _member(2, NOW - timedelta(days=400))]  # never on NOW's anniversary
         cog, bot, channel, users = await _make(tmp_path, members)
         bot.db.get_managed_roles = AsyncMock(side_effect=sqlite3.OperationalError("database is locked"))
         await cog.send_due(NOW)
