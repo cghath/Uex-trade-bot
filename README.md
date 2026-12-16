@@ -293,7 +293,8 @@ bot/
     event_cards.py        sign-up cards in #events for Discord's scheduled events, /event-roles
     server_analytics.py   owner-only server stats (counts only) + monthly DM, /server-stats, /invite-label,
                           join and leave cards for staff, /join-cards
-    new_members.py        a 🌱 New Member role for each member's first 21 days, /new-members (moderators)
+    new_members.py        a 🌱 New Member role for each member's first 21 days, /new-members (moderators),
+                          /member-export (owner: every member's names as a CSV)
     bank.py               the Org Bank: ledger, pinned board, Bank Access/Contributor roles + loop, /bank
     help.py               /intro (the categorized command guide)
 scripts/

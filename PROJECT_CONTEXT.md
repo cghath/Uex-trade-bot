@@ -5873,6 +5873,14 @@ they're in sync).
        lower a rank: the role follows, quietly, and climbing back isn't announced again.
      - `rank_line`: "🏅 **Treasury Crew** · 450 XP to Vault Keeper" on `/bank me`; the leaderboard
        puts each rank before the XP; the board's picture has it under each top-5 name.
+175. **`/member-export`** (2026-12-16; the owner: "a command to export member names and
+     nicknames"). In bot/cogs/new_members.py beside /new-members: owner only (`is_owner`, hidden
+     from members by `default_permissions(administrator)`), Star Tech Dynamics only, an ephemeral
+     CSV `members-YYYY-MM-DD.csv` (UTF-8 with BOM, for Excel). `roster_csv` (bot/uex/new_members.py)
+     columns: username, global_display_name (the name set for all of Discord), server_nickname
+     (blank when none), shown_as, user_id, joined_date (Eastern), roles (highest first, no
+     @everyone); sorted by the name shown; every cell through `csv_cell`, so a name starting with
+     = + - @ can't run as a formula. `include_bots` adds the bots. In /intro's hidden list.
 
 ## Where to look for what
 

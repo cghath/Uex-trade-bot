@@ -345,6 +345,46 @@ def test_the_csv_has_every_column_including_members_who_left_and_defuses_formula
     assert members_csv([banned], NOW).splitlines()[1].endswith(",banned,,,no,2026-11-08")
 
 
+def test_the_member_export_lists_everyones_names_for_the_owner_only(tmp_path):
+    async def run():
+        def member(uid, *, name, global_name=None, nick=None, roles=(), bot=False):
+            m = FakeMember(uid, NOW - timedelta(days=uid), name=name, roles=roles, bot=bot)
+            m.global_name, m.nick = global_name, nick
+            m.display_name = nick or global_name or name
+            return m
+
+        everyone = NS(name="@everyone", position=0)
+        officer, pilot = NS(name="Officer", position=5), NS(name="Pilot", position=2)
+        crew = [member(1, name="zed_pilot", global_name="Zed", nick="=Captain Zed", roles=[everyone, pilot, officer]),
+                member(2, name="amy99", roles=[everyone]),
+                member(3, name="botty", bot=True)]
+        cog, db, guild, _owner = await _make(tmp_path, crew)
+        sent = []
+
+        def interaction(user):
+            return NS(guild_id=GUILD_ID, user=user, response=NS(
+                send_message=AsyncMock(side_effect=lambda *a, **kw: sent.append((a, kw)))))
+
+        owner = FakeMember(OWNER, NOW - timedelta(days=900), name="Cheeno")
+        await cog.member_export.callback(cog, interaction(owner), False)
+        await cog.member_export.callback(cog, interaction(owner), True)
+        await cog.member_export.callback(cog, interaction(FakeMember(77, NOW, name="Mod", moderator=True)), False)
+        return sent
+
+    (plain, plain_kw), (with_bots, bots_kw), (refused, refused_kw) = asyncio.run(run())
+    name = plain_kw["file"].filename
+    rows = plain_kw["file"].fp.read().decode("utf-8-sig").splitlines()
+    assert name == "members-2026-11-09.csv" and plain_kw["ephemeral"]
+    assert rows == [
+        "username,global_display_name,server_nickname,shown_as,user_id,joined_date,roles",
+        "zed_pilot,Zed,'=Captain Zed,'=Captain Zed,1,2026-11-08,Officer; Pilot",
+        "amy99,,,amy99,2,2026-11-07,",
+    ], "by the name shown ('=' sorts first); a leading = can't run as a formula; highest role first, no @everyone"
+    assert plain[0].startswith("2 members of Star Tech Dynamics")
+    assert len(bots_kw["file"].fp.read().decode("utf-8-sig").splitlines()) == 4 and with_bots[0].startswith("3 members and bots")
+    assert refused == ("The member export is for the bot's owner.",) and "file" not in refused_kw
+
+
 def test_the_csv_export_is_for_the_owner_only_and_includes_who_left(tmp_path):
     async def run():
         quiet = FakeMember(10, NOW - timedelta(days=5), name="Quiet", roles=[NS(id=501), NS(id=502)])
