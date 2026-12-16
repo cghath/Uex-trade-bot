@@ -391,25 +391,27 @@ def members_csv(members: list[NewMember], now: datetime) -> str:
 
 
 ROSTER_COLUMNS = ("username", "global_display_name", "server_nickname", "shown_as", "user_id", "joined_date", "roles")
+NAMES_COLUMNS = ROSTER_COLUMNS[:3]  # names_only: just the names
 
 
-def roster_row(member) -> list[str]:
+def roster_row(member, names_only: bool = False) -> list[str]:
     """/member-export: one member - their username, the display name they set for all of Discord,
     their nickname here (blank when none), the name the server shows, and their roles, highest first."""
     roles = sorted((r for r in getattr(member, "roles", []) if getattr(r, "name", "") != "@everyone"),
                    key=lambda r: getattr(r, "position", 0), reverse=True)
     joined = member.joined_at.astimezone(EASTERN).date().isoformat() if getattr(member, "joined_at", None) else ""
-    return [csv_cell(v) for v in (member.name, getattr(member, "global_name", None) or "",
-                                  getattr(member, "nick", None) or "", member.display_name, member.id, joined,
-                                  "; ".join(r.name for r in roles))]
+    row = [csv_cell(v) for v in (member.name, getattr(member, "global_name", None) or "",
+                                 getattr(member, "nick", None) or "", member.display_name, member.id, joined,
+                                 "; ".join(r.name for r in roles))]
+    return row[:len(NAMES_COLUMNS)] if names_only else row
 
 
-def roster_csv(members: list) -> str:
-    """Every member, by the name the server shows, A to Z."""
+def roster_csv(members: list, names_only: bool = False) -> str:
+    """Every member, by the name the server shows, A to Z; `names_only`: just their names."""
     out = io.StringIO()
     writer = csv.writer(out, lineterminator="\n")
-    writer.writerow(ROSTER_COLUMNS)
-    writer.writerows(roster_row(m) for m in sorted(members, key=lambda m: (m.display_name.casefold(), m.id)))
+    writer.writerow(NAMES_COLUMNS if names_only else ROSTER_COLUMNS)
+    writer.writerows(roster_row(m, names_only) for m in sorted(members, key=lambda m: (m.display_name.casefold(), m.id)))
     return out.getvalue()
 
 
